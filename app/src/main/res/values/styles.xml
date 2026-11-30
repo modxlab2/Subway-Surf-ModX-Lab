@@ -1,7 +1,9 @@
 <resources>
     <!-- Base application theme. -->
     <style name="AppTheme" parent="@android:style/Theme.Material">
-        <!-- Customize your theme here. -->
-        <item name="android:background">@color/backgroundColor</item>
+        <item name="android:windowBackground">@color/backgroundColor</item>
+        <item name="android:colorBackground">@color/backgroundColor</item>
+        <item name="android:statusBarColor">@color/backgroundColor</item>
+        <item name="android:navigationBarColor">@color/backgroundColor</item>
     </style>
 </resources>

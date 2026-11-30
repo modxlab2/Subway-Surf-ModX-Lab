@@ -434,6 +434,7 @@ public class Menu {
     private static class ToggleHolder {
         int featNum;
         String featName;
+        View accessibleRow;
         ToggleView toggle;
         GradientDrawable rowBg;
         GradientDrawable pressedBg;
@@ -462,6 +463,7 @@ public class Menu {
     private static class SpinnerHolder {
         int featNum;
         String featName;
+        LinearLayout spinnerRow;
         TextView nameView;
         LinearLayout dropdownList;
         SvgIcon chevIcon;
@@ -576,6 +578,8 @@ private boolean mExplicitIconHidden = false;
 private boolean mSavedCollapsedState = true;
 private boolean mMenuCollapseAnimating = false;
 private WebView mCollapsedWebView = null;
+private final ArrayList<WebView> trackedWebViews = new ArrayList<WebView>();
+private final WeakHashMap<GradientDrawable, ValueAnimator> activeStrokeAnimators = new WeakHashMap<GradientDrawable, ValueAnimator>();
 private long lastSessionVerifyElapsedMs = 0L;
 private int lastRootScreenW = -1;
 private int lastRootScreenH = -1;
@@ -715,8 +719,19 @@ Preferences.init(context);
         int iconPx = (int) TypedValue.applyDimension(1, ICON_SIZE, safeDisplayMetrics(context));
         startimage.setLayoutParams(new FrameLayout.LayoutParams(iconPx, iconPx, Gravity.CENTER));
         startimage.setScaleType(ImageView.ScaleType.FIT_XY);
-        byte[] decode = Base64.decode(Icon(), 0);
-        startimage.setImageBitmap(BitmapFactory.decodeByteArray(decode, 0, decode.length));
+        startimage.setContentDescription("Open ModX Lab menu");
+        try {
+            String rawIconB64 = Icon();
+            if (!TextUtils.isEmpty(rawIconB64)) {
+                byte[] decode = Base64.decode(rawIconB64, 0);
+                if (decode != null && decode.length > 0) {
+                    android.graphics.Bitmap bmp = BitmapFactory.decodeByteArray(decode, 0, decode.length);
+                    if (bmp != null) {
+                        startimage.setImageBitmap(bmp);
+                    }
+                }
+            }
+        } catch (Throwable ignored) { }
         startimage.setOnTouchListener(onTouchListener());
 
         final String iconWebData = IconWebViewData();
@@ -736,6 +751,8 @@ Preferences.init(context);
 
         if (iconWebData != null && !iconWebData.isEmpty()) {
             wView = new WebView(context);
+            trackedWebViews.add(wView);
+            wView.setContentDescription("Open ModX Lab menu");
             wView.setLayoutParams(new FrameLayout.LayoutParams(iconPx, iconPx, Gravity.CENTER));
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 wView.setWebViewClient(new WebViewClient() {
@@ -745,15 +762,21 @@ Preferences.init(context);
                         if (parent instanceof ViewGroup) {
                             ((ViewGroup) parent).removeView(view);
                         }
+                        trackedWebViews.remove(view);
+                        if (mCollapsedWebView == view) mCollapsedWebView = null;
                         view.destroy();
                         return true;
                     }
                 });
             }
+            WebSettings ws = wView.getSettings();
+            ws.setCacheMode(WebSettings.LOAD_NO_CACHE);
+            ws.setJavaScriptEnabled(false);
+            ws.setAllowFileAccess(false);
+            ws.setAllowContentAccess(false);
             wView.loadData("<html><head></head><body style=\"margin:0;padding:0\">" + "<img src=\"" + iconWebData + "\" width=\"" + ICON_SIZE + "\" height=\"" + ICON_SIZE + "\"></body></html>", "text/html", "utf-8");
             wView.setBackgroundColor(0x00000000);
             wView.setAlpha(ICON_ALPHA);
-            wView.getSettings().setCacheMode(WebSettings.LOAD_NO_CACHE);
             wView.setOnTouchListener(onTouchListener());
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP && iconOutline != null) {
                 wView.setOutlineProvider(iconOutline);
@@ -765,7 +788,7 @@ Preferences.init(context);
         FrameLayout iconHolder = new FrameLayout(context);
         int holderPx = iconPx + dp(22);
         iconHolder.setLayoutParams(new RelativeLayout.LayoutParams(holderPx, holderPx));
-        
+        iconHolder.setContentDescription("Open ModX Lab menu");
         iconHolder.setOnTouchListener(onTouchListener());
         mCollapsed.addView(iconHolder);
 
@@ -1283,14 +1306,29 @@ Preferences.init(context);
 
     private void animateStroke(final GradientDrawable g, int from, int to) {
         if (g == null) return;
-        ValueAnimator va = ValueAnimator.ofObject(new ArgbEvaluator(), from, to);
+        ValueAnimator prev = activeStrokeAnimators.remove(g);
+        if (prev != null) {
+            prev.cancel();
+        }
+        final ValueAnimator va = ValueAnimator.ofObject(new ArgbEvaluator(), from, to);
         va.setDuration(200);
         va.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
                 @Override
                 public void onAnimationUpdate(ValueAnimator a) {
-                    g.setStroke(dp(1), (Integer) a.getAnimatedValue());
+                    if (!stopChecking) {
+                        g.setStroke(dp(1), (Integer) a.getAnimatedValue());
+                    }
                 }
             });
+        va.addListener(new AnimatorListenerAdapter() {
+                @Override
+                public void onAnimationEnd(Animator animation) {
+                    if (activeStrokeAnimators.get(g) == va) {
+                        activeStrokeAnimators.remove(g);
+                    }
+                }
+            });
+        activeStrokeAnimators.put(g, va);
         va.start();
     }
 
@@ -5174,6 +5212,7 @@ Preferences.init(context);
 
         row.addView(textCol);
         row.addView(icon);
+        row.setContentDescription("Reset tab and item order");
 
         addPressAnim(row);
         row.setOnClickListener(new View.OnClickListener() {
@@ -5682,6 +5721,9 @@ Preferences.init(context);
             } else {
                 ((SvgIcon) h.iconDrawable).setColor(targetColor);
             }
+        }
+        if (h.root != null) {
+            h.root.setContentDescription(h.name + (selected ? " tab, selected" : " tab"));
         }
     }
 
@@ -6933,6 +6975,10 @@ private void setWindowFocusable(boolean focusable) {
             focusAnimator.cancel();
             focusAnimator = null;
         }
+        for (ValueAnimator va : activeStrokeAnimators.values()) {
+            if (va != null) va.cancel();
+        }
+        activeStrokeAnimators.clear();
         if (mHideHoldProgress != null) {
             mHideHoldProgress.animate().cancel();
         }
@@ -6982,6 +7028,25 @@ private void setWindowFocusable(boolean focusable) {
             activeLoginHelper.cleanup();
             activeLoginHelper = null;
         }
+        for (int i = 0; i < trackedWebViews.size(); i++) {
+            WebView wv = trackedWebViews.get(i);
+            if (wv != null) {
+                try {
+                    ViewParent vp = wv.getParent();
+                    if (vp instanceof ViewGroup) ((ViewGroup) vp).removeView(wv);
+                    wv.stopLoading();
+                    wv.loadUrl("about:blank");
+                    wv.clearHistory();
+                    wv.removeAllViews();
+                    wv.destroy();
+                } catch (Throwable ignored) { }
+            }
+        }
+        trackedWebViews.clear();
+        mCollapsedWebView = null;
+        if (startimage != null) {
+            startimage.setImageDrawable(null);
+        }
         if (rootFrame != null && mWindowManager != null) {
             try { rootFrame.removeView(mRootContainer); } catch (Exception ignored) { }
             try { mWindowManager.removeView(rootFrame); } catch (Exception ignored) { }
@@ -6989,6 +7054,7 @@ private void setWindowFocusable(boolean focusable) {
         if (tpPadView != null && tpPadWindowManager != null) {
             try { tpPadWindowManager.removeView(tpPadView); } catch (Exception ignored) { }
         }
+        mainHandler.removeCallbacksAndMessages(null);
         if (instance == this) {
             instance = null;
         }
@@ -7364,6 +7430,9 @@ private void setWindowFocusable(boolean focusable) {
         if (holder.hexView != null) {
             holder.hexView.setText(hex(color));
         }
+        if (holder.row != null && holder.featName != null) {
+            holder.row.setContentDescription(holder.featName + ", color " + hex(color));
+        }
     }
 
     private void featureList(String[] listFT, LinearLayout linearLayout) {
@@ -7498,19 +7567,23 @@ private void setWindowFocusable(boolean focusable) {
         }
 
         final ToggleHolder holder = new ToggleHolder();
-        holder.featNum    = featNum;
-        holder.featName   = featName;
-        holder.toggle     = toggle;
-        holder.rowBg      = rowBg;
-        holder.pressedBg  = pressedBg;
-        holder.state      = new boolean[]{ initial };
-        holder.defaultVal = swiOn;
+        holder.featNum       = featNum;
+        holder.featName      = featName;
+        holder.accessibleRow = topRow;
+        holder.toggle        = toggle;
+        holder.rowBg         = rowBg;
+        holder.pressedBg     = pressedBg;
+        holder.state         = new boolean[]{ initial };
+        holder.defaultVal    = swiOn;
         mToggles.put(featNum, holder);
+        topRow.setFocusable(true);
+        topRow.setContentDescription(featName + (initial ? ", on" : ", off"));
 
         toggle.setListener(new ToggleView.Listener() {
             @Override
             public void onChanged(boolean bool) {
                 holder.state[0] = bool;
+                topRow.setContentDescription(featName + (bool ? ", on" : ", off"));
                 int targetStroke = bool ? ModxTheme.accentLine(ToggleON) : ModxTheme.LINE;
                 animateStroke(rowBg,
                         bool ? ModxTheme.LINE : ModxTheme.accentLine(ToggleON),
@@ -7632,6 +7705,7 @@ private void setWindowFocusable(boolean focusable) {
         chip.setLayoutParams(new LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT));
         int displayStart = (featNum == 103) ? (startVal + 30) : startVal;
         chip.setText(String.valueOf(displayStart));
+        chip.setContentDescription(featName + " value " + displayStart + ", tap to edit, hold to reset");
         chip.setTextColor(COLOR_ACCENT);
         chip.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         chip.setTextSize(11.5f);
@@ -7646,6 +7720,7 @@ private void setWindowFocusable(boolean focusable) {
         head.addView(chip);
 
         final SeekBar seekBar = new SeekBar(getContext);
+        seekBar.setContentDescription(featName);
         LinearLayout.LayoutParams sbLp = new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT);
         sbLp.setMargins(0, dp(8), 0, 0);
         seekBar.setLayoutParams(sbLp);
@@ -7689,6 +7764,7 @@ private void setWindowFocusable(boolean focusable) {
                     }
                     int disp = (featNum == 103) ? (val + 30) : val;
                     chip.setText(String.valueOf(disp));
+                    chip.setContentDescription(featName + " value " + disp + ", tap to edit, hold to reset");
                     if (z) {
                         ModxTheme.hapticTick(s);
                     }
@@ -7854,6 +7930,7 @@ private void setWindowFocusable(boolean focusable) {
 
             ghostBtn.addView(icon);
             ghostBtn.addView(labelTv);
+            ghostBtn.setContentDescription("Reset menu color to default");
             addPressAnim(ghostBtn);
             ghostBtn.setOnClickListener(new View.OnClickListener() {
                 @Override
@@ -7912,6 +7989,7 @@ private void setWindowFocusable(boolean focusable) {
         row.addView(dot);
 
         applyMenuColorRowStyle(dot, hexTv, color);
+        row.setContentDescription(label + ", " + hex(color));
         if (featNum == -29) {
             mMenuColorRow = row;
             mMenuColorDot = dot;
@@ -7994,6 +8072,7 @@ private void setWindowFocusable(boolean focusable) {
 
         row.addView(textCol);
         row.addView(icon);
+        row.setContentDescription("Reset window size");
 
         addPressAnim(row);
         row.setOnClickListener(new View.OnClickListener() {
@@ -8015,6 +8094,7 @@ private void setWindowFocusable(boolean focusable) {
         button.setAllCaps(false);
         button.setTextColor(COLOR_ACCENT);
         button.setText(featName);
+        button.setContentDescription(featName + ", opens link");
         button.setTypeface(fontBold);
         button.setTextSize(14f);
         button.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
@@ -8037,10 +8117,19 @@ private void setWindowFocusable(boolean focusable) {
                 @Override
                 public void onClick(View v) {
                     ModxTheme.hapticTap(v);
-                    Intent intent = new Intent(Intent.ACTION_VIEW);
-                    intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    intent.setData(Uri.parse(url));
-                    getContext.startActivity(intent);
+                    try {
+                        Uri parsed = Uri.parse(url != null ? url.trim() : "");
+                        String scheme = parsed.getScheme();
+                        if (scheme == null || (!"https".equalsIgnoreCase(scheme) && !"http".equalsIgnoreCase(scheme))) {
+                            showMenuToast("Invalid link");
+                            return;
+                        }
+                        Intent intent = new Intent(Intent.ACTION_VIEW, parsed);
+                        intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        getContext.startActivity(intent);
+                    } catch (Exception e) {
+                        showMenuToast("Unable to open link");
+                    }
                 }
             });
         mLinkButtons.add(button);
@@ -8061,6 +8150,7 @@ private void setWindowFocusable(boolean focusable) {
                     ModxTheme.withAlpha(ModxTheme.FG, 0x1A), ModxTheme.RADIUS_DP));
             button.setText(Html.fromHtml(name + "  <font color='" + hex(ModxTheme.SUBTLE) + "'><b>OFF</b></font>"));
         }
+        button.setContentDescription(name + (on ? ", on" : ", off"));
     }
 
     private String modeSummaryFor(int featNum) {
@@ -8225,6 +8315,7 @@ private void setWindowFocusable(boolean focusable) {
         }
         updateModeBadgeFit(h, tokens);
         fitModeTitle(h, tokens);
+        h.row.setContentDescription(h.name + (on ? ", active" : ", inactive"));
     }
 
     private void ButtonOnOff(LinearLayout linLayout, final int featNum, String featName, final boolean switchedOn) {
@@ -8362,6 +8453,7 @@ private void setWindowFocusable(boolean focusable) {
             row.setPadding(dp(12), dp(12), dp(12), dp(12));
             row.setClickable(true);
             row.setFocusable(true);
+            row.setContentDescription(finalfeatName + ", tap to reset with 8 second undo");
             row.setBackground(ModxTheme.withInteractiveRipple(
                     getContext, ModxTheme.cardInteractiveSurface(getContext, ModxTheme.LINE),
                     ModxTheme.withAlpha(ModxTheme.FG, 0x1A), ModxTheme.RADIUS_DP));
@@ -8696,6 +8788,7 @@ private void setWindowFocusable(boolean focusable) {
         row.setPadding(dp(12), dp(12), dp(12), dp(12));
         row.setClickable(true);
         row.setFocusable(true);
+        row.setContentDescription(label + ", opens Telegram");
         row.setBackground(ModxTheme.telegramButtonBg(getContext));
 
         ImageView icon = new ImageView(getContext);
@@ -8781,6 +8874,9 @@ private void setWindowFocusable(boolean focusable) {
         try {
             boolean prev = h.state[0];
             h.state[0] = newState;
+            if (h.accessibleRow != null) {
+                h.accessibleRow.setContentDescription(h.featName + (newState ? ", on" : ", off"));
+            }
             if (h.toggle.isChecked() != newState) {
                 h.toggle.setChecked(newState, true);
             } else {
@@ -8886,6 +8982,7 @@ private void setWindowFocusable(boolean focusable) {
             h.seekBar.setProgress(clamped);
             int disp = (featNum == 103) ? (clamped + 30) : clamped;
             h.chip.setText(String.valueOf(disp));
+            h.chip.setContentDescription(h.featName + " value " + disp + ", tap to edit, hold to reset");
         } finally {
             endProgrammaticUpdate();
         }
@@ -8917,6 +9014,9 @@ private void setWindowFocusable(boolean focusable) {
 
         h.currentIdx = clamped;
         h.nameView.setText(h.featName + ": " + h.items[clamped]);
+        if (h.spinnerRow != null) {
+            h.spinnerRow.setContentDescription(h.featName + ", selected " + h.items[clamped]);
+        }
         for (int j = 0; j < h.dropdownList.getChildCount(); j++) {
             View child = h.dropdownList.getChildAt(j);
             if (child instanceof TextView) {
@@ -9069,6 +9169,8 @@ private void setWindowFocusable(boolean focusable) {
         final int savedIdx = Preferences.readInitialInt(featName, featNum, 0);
         final int initIdx = (savedIdx >= 0 && savedIdx < lists.size()) ? savedIdx : 0;
         tvName.setText(featName + ": " + lists.get(initIdx));
+        spinnerRow.setFocusable(true);
+        spinnerRow.setContentDescription(featName + ", selected " + lists.get(initIdx));
 
         final LinearLayout dropdownList = new LinearLayout(ctx);
         mDragIgnoredViews.put(dropdownList, Boolean.TRUE);
@@ -9133,6 +9235,7 @@ private void setWindowFocusable(boolean focusable) {
         SpinnerHolder spHolder = new SpinnerHolder();
         spHolder.featNum      = featNum;
         spHolder.featName     = featName;
+        spHolder.spinnerRow   = spinnerRow;
         spHolder.nameView     = tvName;
         spHolder.dropdownList = dropdownList;
         spHolder.chevIcon     = chevIcon;
@@ -9526,6 +9629,8 @@ private void setWindowFocusable(boolean focusable) {
         mCollapse = collapseSub;
 
         LinearLayout headRow = new LinearLayout(getContext);
+        headRow.setFocusable(true);
+        headRow.setContentDescription(text + ", expandable section");
         headRow.setOrientation(LinearLayout.HORIZONTAL);
         headRow.setGravity(Gravity.CENTER_VERTICAL);
         headRow.setMinimumHeight(dp(48));
@@ -9734,6 +9839,8 @@ private void setWindowFocusable(boolean focusable) {
         accordion.setBackground(ModxTheme.cardSurface(getContext, ModxTheme.LINE));
 
         LinearLayout headRow = new LinearLayout(getContext);
+        headRow.setFocusable(true);
+        headRow.setContentDescription(title + ", expandable details");
         headRow.setOrientation(LinearLayout.HORIZONTAL);
         headRow.setGravity(Gravity.CENTER_VERTICAL);
         headRow.setMinimumHeight(dp(48));
@@ -9863,6 +9970,8 @@ private void setWindowFocusable(boolean focusable) {
             accordion.setBackground(ModxTheme.cardSurface(getContext, ModxTheme.LINE));
 
             LinearLayout headRow = new LinearLayout(getContext);
+            headRow.setFocusable(true);
+            headRow.setContentDescription("What do the modes do?, expandable guide");
             headRow.setOrientation(LinearLayout.HORIZONTAL);
             headRow.setGravity(Gravity.CENTER_VERTICAL);
             headRow.setMinimumHeight(dp(48));
@@ -9960,6 +10069,7 @@ private void setWindowFocusable(boolean focusable) {
 
     private void WebTextView(LinearLayout linLayout, String text) {
         WebView wView = new WebView(getContext);
+        trackedWebViews.add(wView);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             wView.setWebViewClient(new WebViewClient() {
                 @Override
@@ -9968,15 +10078,20 @@ private void setWindowFocusable(boolean focusable) {
                     if (parent instanceof ViewGroup) {
                         ((ViewGroup) parent).removeView(view);
                     }
+                    trackedWebViews.remove(view);
                     view.destroy();
                     return true;
                 }
             });
         }
+        WebSettings ws = wView.getSettings();
+        ws.setCacheMode(WebSettings.LOAD_NO_CACHE);
+        ws.setJavaScriptEnabled(false);
+        ws.setAllowFileAccess(false);
+        ws.setAllowContentAccess(false);
         wView.loadData(text, "text/html", "utf-8");
         wView.setBackgroundColor(0x00000000);
         wView.setPadding(0, dp(4), 0, dp(4));
-        wView.getSettings().setCacheMode(WebSettings.LOAD_NO_CACHE);
         linLayout.addView(wView);
     }
 
@@ -10014,6 +10129,9 @@ private void setWindowFocusable(boolean focusable) {
     private void updateThemedControlsInPlace() {
         if (mMenuColorDot != null || mMenuColorHex != null) {
             applyMenuColorRowStyle(mMenuColorDot, mMenuColorHex, COLOR_ACCENT);
+        }
+        if (mMenuColorRow != null) {
+            mMenuColorRow.setContentDescription("Menu color, " + hex(COLOR_ACCENT));
         }
         for (ToggleHolder th : mToggles.values()) {
             if (th.toggle != null) {
@@ -10872,6 +10990,7 @@ private void showMenuColorPickerDialog() {
 
     Button resetBtn = new Button(getContext);
     resetBtn.setText("Reset");
+    resetBtn.setContentDescription("Reset menu color to default");
     resetBtn.setAllCaps(false);
     resetBtn.setTypeface(fontMedium);
     resetBtn.setTextSize(11f);
@@ -10939,6 +11058,7 @@ private void showMenuColorPickerDialog() {
             ModxTheme.RADIUS_DP));
     origChip.setClickable(true);
     origChip.setFocusable(true);
+    origChip.setContentDescription("Restore original color " + hex(mColorPickerOriginalColor));
 
     View origDot = new View(getContext);
     origDot.setLayoutParams(new LinearLayout.LayoutParams(dp(14), dp(14)));
@@ -11811,6 +11931,8 @@ private class TeleportPadView extends View {
         labelPaint.setFakeBoldText(true);
 
         setClickable(true);
+        setFocusable(true);
+        setContentDescription("Teleport pad, tap or drag to set target");
     }
 
     void setAccentColor(int c) {

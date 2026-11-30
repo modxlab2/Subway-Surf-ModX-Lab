@@ -1,5 +1,7 @@
 package com.android.support;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
 import android.animation.ArgbEvaluator;
 import android.animation.ObjectAnimator;
 import android.animation.ValueAnimator;
@@ -37,6 +39,7 @@ import android.util.DisplayMetrics;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.ActionMode;
+import android.view.ContextThemeWrapper;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MenuItem;
@@ -128,6 +131,9 @@ public class LoginHelper {
     private volatile boolean loginInProgress = false;
     private volatile boolean savedCheckInProgress = false;
     private boolean keyExpiredDialogShowing = false;
+    private android.app.AlertDialog activeDialog = null;
+    private ValueAnimator userFocusAnimator = null;
+    private ValueAnimator passFocusAnimator = null;
     private Object networkCallback = null;
     private Runnable retrySavedSessionRunnable = null;
     private int offlineRetryCount = 0;
@@ -225,7 +231,23 @@ public class LoginHelper {
             loginSpinnerAnimator.cancel();
             loginSpinnerAnimator = null;
         }
+        if (userFocusAnimator != null) {
+            userFocusAnimator.cancel();
+            userFocusAnimator = null;
+        }
+        if (passFocusAnimator != null) {
+            passFocusAnimator.cancel();
+            passFocusAnimator = null;
+        }
+        if (activeDialog != null) {
+            try {
+                if (activeDialog.isShowing()) activeDialog.dismiss();
+            } catch (Throwable ignored) { }
+            activeDialog = null;
+        }
+        keyExpiredDialogShowing = false;
         cancelSavedSessionRetry();
+        mainHandler.removeCallbacksAndMessages(null);
         if (actionModeHost != null) {
             actionModeHost.destroy();
         }
@@ -284,6 +306,7 @@ public class LoginHelper {
 
         editUser = makeInput("user", false);
         editUser.setHint("Username");
+        editUser.setContentDescription("Username");
         editUser.setImeOptions(EditorInfo.IME_ACTION_NEXT | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         editUser.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         editUser.setTypeface(tfRegular);
@@ -293,6 +316,7 @@ public class LoginHelper {
         enableRichTextInteraction(editUser);
         userBox.addView(editUser);
         userPasteBtn = makePasteButton(editUser);
+        userPasteBtn.setContentDescription("Paste username");
         userBox.addView(userPasteBtn);
 
         LinearLayout.LayoutParams uLp = new LinearLayout.LayoutParams(MATCH_PARENT, dp(44));
@@ -307,6 +331,7 @@ public class LoginHelper {
 
         editPass = makeInput("pass", true);
         editPass.setHint("Password or license key");
+        editPass.setContentDescription("Password or license key");
         editPass.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         editPass.setInputType(InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_VARIATION_PASSWORD
@@ -320,6 +345,7 @@ public class LoginHelper {
         enableRichTextInteraction(editPass);
         passBox.addView(editPass);
         passPasteBtn = makePasteButton(editPass);
+        passPasteBtn.setContentDescription("Paste password or license key");
         passBox.addView(passPasteBtn);
 
         LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(MATCH_PARENT, dp(44));
@@ -464,6 +490,9 @@ public class LoginHelper {
         statusRow.setMinimumHeight(0);
         statusRow.setAlpha(0f);
         statusRow.setVisibility(View.GONE);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
+            statusRow.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        }
         LinearLayout.LayoutParams srLp = new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT);
         srLp.setMargins(0, dp(6), 0, 0);
         statusRow.setLayoutParams(srLp);
@@ -582,7 +611,7 @@ public class LoginHelper {
         title.setIncludeFontPadding(false);
         title.setLayoutParams(new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
         if (BuildConfig.SEC_DIAG) {
-            final Handler holdHandler = new Handler(Looper.getMainLooper());
+            final Handler holdHandler = mainHandler;
             final int touchSlop = android.view.ViewConfiguration.get(ctx).getScaledTouchSlop();
             final float[] downPos = new float[2];
             final boolean[] holdFired = new boolean[1];
@@ -658,7 +687,7 @@ public class LoginHelper {
                     ctx, ModxTheme.ACCENT_SOFT, ModxTheme.ACCENT_LINE));
             diagBtn.setClickable(true);
             diagBtn.setFocusable(true);
-            final Handler tapHandler = new Handler(Looper.getMainLooper());
+            final Handler tapHandler = mainHandler;
             final int[] tapCount = new int[]{ 0 };
             final Runnable openLogsRunnable = new Runnable() {
                 @Override
@@ -1129,22 +1158,47 @@ public class LoginHelper {
     private void attachFieldFocus(final LinearLayout box, final EditText et,
                                    final ImageView icon, final ImageView pasteBtn,
                                    final String tag) {
+        final boolean isUserField = "user".equals(tag);
         et.setOnFocusChangeListener(new View.OnFocusChangeListener() {
             @Override
             public void onFocusChange(View v, boolean hasFocus) {
-                final GradientDrawable bg = (GradientDrawable) box.getBackground();
-                int fromColor = hasFocus ? COLOR_FIELD_BORD : COLOR_ACCENT;
-                int toColor   = hasFocus ? COLOR_ACCENT      : COLOR_FIELD_BORD;
-
-                ValueAnimator va = ValueAnimator.ofObject(new ArgbEvaluator(), fromColor, toColor);
-                va.setDuration(200);
-                va.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
-                    @Override
-                    public void onAnimationUpdate(ValueAnimator a) {
-                        bg.setStroke(dp(hasFocus ? 1.5f : 1f), (Integer) a.getAnimatedValue());
+                if (destroyed) return;
+                Drawable rawBg = box.getBackground();
+                final GradientDrawable bg = (rawBg instanceof GradientDrawable) ? (GradientDrawable) rawBg : null;
+                ValueAnimator prevAnim = isUserField ? userFocusAnimator : passFocusAnimator;
+                if (prevAnim != null) {
+                    prevAnim.cancel();
+                }
+                if (bg != null) {
+                    int fromColor = hasFocus ? COLOR_FIELD_BORD : COLOR_ACCENT;
+                    int toColor   = hasFocus ? COLOR_ACCENT      : COLOR_FIELD_BORD;
+                    final ValueAnimator va = ValueAnimator.ofObject(new ArgbEvaluator(), fromColor, toColor);
+                    va.setDuration(200);
+                    va.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+                        @Override
+                        public void onAnimationUpdate(ValueAnimator a) {
+                            if (!destroyed) {
+                                bg.setStroke(dp(hasFocus ? 1.5f : 1f), (Integer) a.getAnimatedValue());
+                            }
+                        }
+                    });
+                    va.addListener(new AnimatorListenerAdapter() {
+                        @Override
+                        public void onAnimationEnd(Animator animation) {
+                            if (isUserField && userFocusAnimator == va) {
+                                userFocusAnimator = null;
+                            } else if (!isUserField && passFocusAnimator == va) {
+                                passFocusAnimator = null;
+                            }
+                        }
+                    });
+                    if (isUserField) {
+                        userFocusAnimator = va;
+                    } else {
+                        passFocusAnimator = va;
                     }
-                });
-                va.start();
+                    va.start();
+                }
 
                 if (icon.getDrawable() instanceof SvgIcon) {
                     ((SvgIcon) icon.getDrawable()).animateColor(
@@ -1158,6 +1212,7 @@ public class LoginHelper {
                     et.post(new Runnable() {
                         @Override
                         public void run() {
+                            if (destroyed) return;
                             forceShowKeyboard(et);
                             if (et.getWidth() > 0 && et.getHeight() > 0) {
                                 et.requestRectangleOnScreen(
@@ -2054,12 +2109,34 @@ public class LoginHelper {
         card.setScaleX(0.9f);
         card.setScaleY(0.9f);
 
-        android.app.AlertDialog.Builder b = new android.app.AlertDialog.Builder(ctx);
+        if (activeDialog != null) {
+            try {
+                if (activeDialog.isShowing()) activeDialog.dismiss();
+            } catch (Throwable ignored) { }
+            activeDialog = null;
+        }
+
+        Context dialogCtx = (ctx instanceof android.app.Activity)
+                ? ctx
+                : new ContextThemeWrapper(ctx,
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP
+                                ? android.R.style.Theme_Material_Dialog_Alert
+                                : android.R.style.Theme_Holo_Dialog);
+        android.app.AlertDialog.Builder b = new android.app.AlertDialog.Builder(dialogCtx);
         b.setView(dialogRoot);
         final android.app.AlertDialog d = b.create();
         d.setCanceledOnTouchOutside(false);
         d.setCancelable(cancelable);
         if (cancelable && onCancel != null) d.setOnCancelListener(onCancel);
+        d.setOnDismissListener(new android.content.DialogInterface.OnDismissListener() {
+            @Override
+            public void onDismiss(android.content.DialogInterface dialogInterface) {
+                if (activeDialog == d) {
+                    activeDialog = null;
+                }
+                keyExpiredDialogShowing = false;
+            }
+        });
         if (d.getWindow() != null) {
             d.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             boolean canOverlay = Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(ctx);
@@ -2069,7 +2146,14 @@ public class LoginHelper {
             }
         }
         ref[0] = d;
-        d.show();
+        activeDialog = d;
+        try {
+            d.show();
+        } catch (Throwable ignored) {
+            if (activeDialog == d) activeDialog = null;
+            keyExpiredDialogShowing = false;
+            return;
+        }
 
         if (d.getWindow() != null) {
             int maxWidthPx = dp(330);
@@ -2240,16 +2324,20 @@ public class LoginHelper {
         private final GradientDrawable boxBg;
         private final View checkmark;
         private final TextView labelView;
+        private final String checkLabel;
         private boolean checked;
         private CheckListener listener;
 
         CustomCheck(String label, boolean initial) {
             super(ctx);
+            this.checkLabel = label;
             this.checked = initial;
             setOrientation(LinearLayout.HORIZONTAL);
             setGravity(Gravity.CENTER_VERTICAL);
             setMinimumHeight(dp(32));
             setPadding(0, dp(3), 0, dp(3));
+            setFocusable(true);
+            setContentDescription(label + (initial ? ", checked" : ", not checked"));
 
             box = new FrameLayout(ctx);
             LinearLayout.LayoutParams boxLp = new LinearLayout.LayoutParams(dp(17), dp(17));
@@ -2321,6 +2409,7 @@ public class LoginHelper {
             boxBg.setStroke(dp(checked ? 1.5f : 1f), checked ? COLOR_ACCENT : COLOR_FIELD_BORD);
             boxBg.setColor(checked ? withAlpha(COLOR_ACCENT, 0x22) : COLOR_FIELD_BG);
             labelView.setTextColor(checked ? COLOR_TEXT : COLOR_TEXT_MUTED);
+            setContentDescription(checkLabel + (checked ? ", checked" : ", not checked"));
             if (listener != null) listener.onChanged(checked);
         }
     }
