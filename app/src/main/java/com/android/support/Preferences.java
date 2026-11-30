@@ -599,4 +599,113 @@ public class Preferences {
     public void clear() {
         sharedPreferences.edit().clear().apply();
     }
+
+    // ================================================================
+    // Overlay Window State Persistence (position, size, collapsed)
+    // Kept in a dedicated SharedPreferences file so it survives
+    // background service restarts even when Save Features is OFF.
+    // ================================================================
+    private static final String WINDOW_PREFS_SUFFIX   = "_window_state";
+    private static final String KEY_WIN_HAS_POS       = "win_has_pos";
+    private static final String KEY_WIN_X             = "win_x";
+    private static final String KEY_WIN_Y             = "win_y";
+    private static final String KEY_WIN_HAS_SIZE      = "win_has_size";
+    private static final String KEY_WIN_W             = "win_w";
+    private static final String KEY_WIN_H             = "win_h";
+    private static final String KEY_WIN_HAS_COLLAPSED = "win_has_collapsed";
+    private static final String KEY_WIN_COLLAPSED     = "win_collapsed";
+
+    private static SharedPreferences getWindowPrefs(Context ctx) {
+        Context c = (ctx != null) ? ctx : context;
+        if (c == null) return null;
+        Context app = c.getApplicationContext();
+        if (app != null) c = app;
+        try {
+            return c.getSharedPreferences(c.getPackageName() + WINDOW_PREFS_SUFFIX, Context.MODE_PRIVATE);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    public static void saveWindowPosition(Context ctx, int x, int y) {
+        SharedPreferences sp = getWindowPrefs(ctx);
+        if (sp == null) return;
+        sp.edit()
+                .putBoolean(KEY_WIN_HAS_POS, true)
+                .putInt(KEY_WIN_X, x)
+                .putInt(KEY_WIN_Y, y)
+                .apply();
+    }
+
+    public static boolean hasSavedWindowPosition(Context ctx) {
+        SharedPreferences sp = getWindowPrefs(ctx);
+        return sp != null && sp.getBoolean(KEY_WIN_HAS_POS, false);
+    }
+
+    public static int readSavedWindowX(Context ctx, int defX) {
+        SharedPreferences sp = getWindowPrefs(ctx);
+        if (sp == null || !sp.getBoolean(KEY_WIN_HAS_POS, false)) return defX;
+        return sp.getInt(KEY_WIN_X, defX);
+    }
+
+    public static int readSavedWindowY(Context ctx, int defY) {
+        SharedPreferences sp = getWindowPrefs(ctx);
+        if (sp == null || !sp.getBoolean(KEY_WIN_HAS_POS, false)) return defY;
+        return sp.getInt(KEY_WIN_Y, defY);
+    }
+
+    public static void saveWindowSize(Context ctx, int w, int h) {
+        if (w <= 0 || h <= 0) return;
+        SharedPreferences sp = getWindowPrefs(ctx);
+        if (sp == null) return;
+        sp.edit()
+                .putBoolean(KEY_WIN_HAS_SIZE, true)
+                .putInt(KEY_WIN_W, w)
+                .putInt(KEY_WIN_H, h)
+                .apply();
+    }
+
+    public static void resetSavedWindowSize(Context ctx) {
+        SharedPreferences sp = getWindowPrefs(ctx);
+        if (sp == null) return;
+        sp.edit()
+                .remove(KEY_WIN_HAS_SIZE)
+                .remove(KEY_WIN_W)
+                .remove(KEY_WIN_H)
+                .apply();
+    }
+
+    public static boolean hasSavedWindowSize(Context ctx) {
+        SharedPreferences sp = getWindowPrefs(ctx);
+        return sp != null && sp.getBoolean(KEY_WIN_HAS_SIZE, false);
+    }
+
+    public static int readSavedWindowWidth(Context ctx, int defW) {
+        SharedPreferences sp = getWindowPrefs(ctx);
+        if (sp == null || !sp.getBoolean(KEY_WIN_HAS_SIZE, false)) return defW;
+        int w = sp.getInt(KEY_WIN_W, defW);
+        return w > 0 ? w : defW;
+    }
+
+    public static int readSavedWindowHeight(Context ctx, int defH) {
+        SharedPreferences sp = getWindowPrefs(ctx);
+        if (sp == null || !sp.getBoolean(KEY_WIN_HAS_SIZE, false)) return defH;
+        int h = sp.getInt(KEY_WIN_H, defH);
+        return h > 0 ? h : defH;
+    }
+
+    public static void saveWindowCollapsed(Context ctx, boolean collapsed) {
+        SharedPreferences sp = getWindowPrefs(ctx);
+        if (sp == null) return;
+        sp.edit()
+                .putBoolean(KEY_WIN_HAS_COLLAPSED, true)
+                .putBoolean(KEY_WIN_COLLAPSED, collapsed)
+                .apply();
+    }
+
+    public static boolean readWindowCollapsed(Context ctx, boolean defCollapsed) {
+        SharedPreferences sp = getWindowPrefs(ctx);
+        if (sp == null || !sp.getBoolean(KEY_WIN_HAS_COLLAPSED, false)) return defCollapsed;
+        return sp.getBoolean(KEY_WIN_COLLAPSED, defCollapsed);
+    }
 }

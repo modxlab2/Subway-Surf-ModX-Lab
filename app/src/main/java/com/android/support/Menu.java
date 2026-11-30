@@ -571,6 +571,12 @@ private String activeSessionUser = "";
 private String activeSessionDeviceId = "";
 private boolean sessionReverifyInFlight = false;
 private Runnable sessionReverifyRunnable = null;
+private boolean mIsWindowServiceOverlay = false;
+private boolean mExplicitIconHidden = false;
+private boolean mSavedCollapsedState = true;
+private boolean mMenuCollapseAnimating = false;
+private WebView mCollapsedWebView = null;
+private long lastSessionVerifyElapsedMs = 0L;
 private int lastRootScreenW = -1;
 private int lastRootScreenH = -1;
 private android.view.ViewTreeObserver.OnGlobalLayoutListener rootGlobalLayoutListener = null;
@@ -637,8 +643,18 @@ Preferences.init(context);
             effectivePosY = 10;
         }
 
-        int initW = Math.min(dp(MENU_WIDTH), Math.max(dp(MIN_MENU_WIDTH_DP), screenW() - dp(10)));
-        int initH = Math.min(dp(MENU_HEIGHT), Math.max(dp(MIN_MENU_HEIGHT_DP), screenH() - effectivePosY - dp(8)));
+        int minW = dp(MIN_MENU_WIDTH_DP);
+        int minH = dp(MIN_MENU_HEIGHT_DP);
+        int maxInitW = Math.max(minW, screenW() - dp(10));
+        int maxInitH = Math.max(minH, screenH() - dp(8));
+        int defW = Math.min(dp(MENU_WIDTH), maxInitW);
+        int defH = Math.min(dp(MENU_HEIGHT), Math.max(minH, screenH() - effectivePosY - dp(8)));
+        int initW = Preferences.hasSavedWindowSize(context)
+                ? Math.max(minW, Math.min(Preferences.readSavedWindowWidth(context, defW), maxInitW))
+                : defW;
+        int initH = Preferences.hasSavedWindowSize(context)
+                ? Math.max(minH, Math.min(Preferences.readSavedWindowHeight(context, defH), maxInitH))
+                : defH;
 
         // ---------------- Frame: crisp card border (ModX Lab #131312 + #31302E) ----------------
         menuFrame = new FrameLayout(context);
@@ -744,6 +760,7 @@ Preferences.init(context);
                 wView.setClipToOutline(true);
             }
         }
+        mCollapsedWebView = wView;
 
         FrameLayout iconHolder = new FrameLayout(context);
         int holderPx = iconPx + dp(22);
@@ -1351,8 +1368,20 @@ Preferences.init(context);
     // ================================================================
     private void expandMenu() {
         cancelAllDrags();
+        mExplicitIconHidden = false;
+        mSavedCollapsedState = false;
+        mMenuCollapseAnimating = false;
+        Preferences.saveWindowCollapsed(getContext, false);
+        if (mCollapsed != null) {
+            mCollapsed.animate().setListener(null);
+            mCollapsed.animate().cancel();
+            mCollapsed.setScaleX(1f);
+            mCollapsed.setScaleY(1f);
+            mCollapsed.setAlpha(ICON_ALPHA);
+            mCollapsed.setVisibility(View.GONE);
+        }
+        menuFrame.animate().setListener(null);
         menuFrame.animate().cancel();
-        mCollapsed.setVisibility(View.GONE);
         menuFrame.setVisibility(View.VISIBLE);
         menuFrame.setPivotX(0f);
         menuFrame.setPivotY(0f);
@@ -1402,12 +1431,33 @@ Preferences.init(context);
             activeLoginHelper.onHostVisibilityChanged(false);
         }
         setWindowFocusable(false);
-        mCollapsed.setVisibility(View.VISIBLE);
-        mCollapsed.setAlpha(iconAlpha);
-        mCollapsed.setScaleX(0.75f);
-        mCollapsed.setScaleY(0.75f);
-        mCollapsed.animate().scaleX(1f).scaleY(1f).setDuration(240).setInterpolator(new DecelerateInterpolator(1.4f)).start();
+        mExplicitIconHidden = (iconAlpha <= 0.01f);
+        mSavedCollapsedState = true;
+        mMenuCollapseAnimating = true;
+        Preferences.saveWindowCollapsed(getContext, true);
 
+        if (mCollapsed != null) {
+            mCollapsed.animate().setListener(null);
+            mCollapsed.animate().cancel();
+            mCollapsed.setVisibility(View.VISIBLE);
+            mCollapsed.setAlpha(mExplicitIconHidden ? 0f : ICON_ALPHA);
+            mCollapsed.setScaleX(0.75f);
+            mCollapsed.setScaleY(0.75f);
+            mCollapsed.animate().scaleX(1f).scaleY(1f).setDuration(240)
+                    .setInterpolator(new DecelerateInterpolator(1.4f)).start();
+        }
+        if (!mExplicitIconHidden) {
+            if (startimage != null) {
+                startimage.setVisibility(View.VISIBLE);
+                startimage.setAlpha(1f);
+            }
+            if (mCollapsedWebView != null) {
+                mCollapsedWebView.setVisibility(View.VISIBLE);
+                mCollapsedWebView.setAlpha(ICON_ALPHA);
+            }
+        }
+
+        menuFrame.animate().setListener(null);
         menuFrame.animate().cancel();
         menuFrame.animate()
             .alpha(0f).scaleX(0.94f).scaleY(0.94f)
@@ -1416,6 +1466,10 @@ Preferences.init(context);
             .withEndAction(new Runnable() {
                 @Override
                 public void run() {
+                    mMenuCollapseAnimating = false;
+                    if (!mSavedCollapsedState || mCollapsed == null || mCollapsed.getVisibility() != View.VISIBLE) {
+                        return;
+                    }
                     if (menuFrame != null) {
                         menuFrame.setVisibility(View.GONE);
                         menuFrame.setAlpha(1f);
@@ -2132,6 +2186,10 @@ Preferences.init(context);
                                 activeLoginHelper.setMenuWindowDragging(false);
                             }
                         }
+                        if (hasDraggedResize && menuFrame != null && menuFrame.getLayoutParams() != null) {
+                            ViewGroup.LayoutParams savedLp = menuFrame.getLayoutParams();
+                            Preferences.saveWindowSize(getContext, savedLp.width, savedLp.height);
+                        }
                         return true;
                     }
             }
@@ -2598,8 +2656,8 @@ Preferences.init(context);
                                 }
                             }
                             if (moved) {
-                                menuFrame.setAlpha(0.7f);
-                                mCollapsed.setAlpha(0.6f);
+                                if (menuFrame != null) menuFrame.setAlpha(0.7f);
+                                if (mCollapsed != null && !mExplicitIconHidden) mCollapsed.setAlpha(0.6f);
                                 moveWindow(initialX + (int) dx, initialY + (int) dy);
                             }
                             return true;
@@ -2607,9 +2665,14 @@ Preferences.init(context);
 
                     case MotionEvent.ACTION_UP:
                     case MotionEvent.ACTION_CANCEL:
-                        menuFrame.setAlpha(1f);
-                        mCollapsed.setAlpha(1f);
+                        if (menuFrame != null) menuFrame.setAlpha(1f);
+                        if (mCollapsed != null) {
+                            mCollapsed.setAlpha(mExplicitIconHidden ? 0f : ICON_ALPHA);
+                        }
                         setAncestorsDisallowIntercept(view, false);
+                        if (moved && vmParams != null) {
+                            Preferences.saveWindowPosition(getContext, vmParams.x, vmParams.y);
+                        }
                         if (moved && !isLoggedIn && activeLoginHelper != null) {
                             activeLoginHelper.setMenuWindowDragging(false);
                         }
@@ -5861,6 +5924,7 @@ private void resetWindowSizeToDefault() {
     ViewGroup.LayoutParams lp = menuFrame.getLayoutParams();
     if (lp == null) return;
     loginUserResized = false;
+    Preferences.resetSavedWindowSize(getContext);
     int minW = dp(MIN_MENU_WIDTH_DP);
     int minH = dp(MIN_MENU_HEIGHT_DP);
     int targetW = Math.min(dp(MENU_WIDTH), Math.max(minW, screenW() - dp(10)));
@@ -6071,11 +6135,12 @@ private void runPeriodicSessionCheck() {
                         activeSessionToken = fFreshToken;
                         activeSessionUser = fUserOut;
                         activeSessionDeviceId = deviceIdToCheck;
+                        lastSessionVerifyElapsedMs = android.os.SystemClock.elapsedRealtime();
                         startPeriodicSessionCheck(SESSION_REVERIFY_INTERVAL_MS);
                     } else if (isSessionRevokedReason(fReason)) {
                         forceLogoutToLogin(fReason);
                     } else {
-                        // Offline or transient network error: retry faster within 25m monotonic TTL
+                        // Offline or transient network error: retry faster without false lockdown
                         startPeriodicSessionCheck(SESSION_REVERIFY_RETRY_MS);
                     }
                 }
@@ -6085,6 +6150,7 @@ private void runPeriodicSessionCheck() {
 }
 
 private void forceLogoutToLogin(final String reason) {
+    lastSessionVerifyElapsedMs = 0L;
     SecureTokenStore.clearToken(getContext);
     SecurityNative.clearVerifiedSession();
     Preferences.onSessionCleared();
@@ -6226,6 +6292,7 @@ private void showLoginScreen(final String forcedLogoutReason) {
                     : (menuFrame != null && menuFrame.getHeight() > 0 ? menuFrame.getHeight() : dp(MENU_HEIGHT));
             applyResponsiveScale(postW, postH);
             updateHeaderWaveState();
+            lastSessionVerifyElapsedMs = android.os.SystemClock.elapsedRealtime();
             startPeriodicSessionCheck();
         }
     });
@@ -6367,6 +6434,9 @@ private void showLoginScreen(final String forcedLogoutReason) {
                         super.dispatchTouchEvent(ev);
                     }
                     if (wasDragging) {
+                        if (vmParams != null) {
+                            Preferences.saveWindowPosition(getContext, vmParams.x, vmParams.y);
+                        }
                         loginHelper.setMenuWindowDragging(false);
                     } else if (action == MotionEvent.ACTION_UP
                             && !loginHelper.isTouchOnShowCheck(ev.getRawX(), ev.getRawY())) {
@@ -6504,16 +6574,18 @@ for (final long delay : new long[]{ 50, 200, 500, 1000, 2000, 4000 }) {
 }
     @SuppressLint("WrongConstant")
     public void SetWindowManagerWindowService() {
+        mIsWindowServiceOverlay = true;
         int iparams = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ? 2038 : 2002;
         vmParams = new WindowManager.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, iparams, 8 | FLAG_TRANSLUCENT_STATUS, -3);
         vmParams.gravity = 51;
-        vmParams.x = POS_X;
-        vmParams.y = effectivePosY;
+        vmParams.x = Preferences.readSavedWindowX(getContext, POS_X);
+        vmParams.y = Preferences.readSavedWindowY(getContext, effectivePosY);
         vmParams.flags |= WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
-    vmParams.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
-                           | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN;
+        vmParams.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                               | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN;
         mWindowManager = (WindowManager) getContext.getSystemService(getContext.WINDOW_SERVICE);
         mWindowManager.addView(rootFrame, vmParams);
+        keepInsideScreen();
         overlayRequired = true;
         if (BuildConfig.SEC_DIAG) {
             SecurityNative.diagUi("Menu window added (service): type=" + vmParams.type
@@ -6524,12 +6596,14 @@ for (final long delay : new long[]{ 50, 200, 500, 1000, 2000, 4000 }) {
 
     @SuppressLint("WrongConstant")
     public void SetWindowManagerActivity() {
+        mIsWindowServiceOverlay = false;
         vmParams = new WindowManager.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, POS_X, POS_Y, WindowManager.LayoutParams.TYPE_APPLICATION, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_IN_OVERSCAN | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN | WindowManager.LayoutParams.FLAG_SPLIT_TOUCH, PixelFormat.TRANSPARENT);
         vmParams.gravity = 51;
-        vmParams.x = POS_X;
-        vmParams.y = effectivePosY;
+        vmParams.x = Preferences.readSavedWindowX(getContext, POS_X);
+        vmParams.y = Preferences.readSavedWindowY(getContext, effectivePosY);
         mWindowManager = ((Activity) getContext).getWindowManager();
         mWindowManager.addView(rootFrame, vmParams);
+        keepInsideScreen();
         if (BuildConfig.SEC_DIAG) {
             SecurityNative.diagUi("Menu window added (activity): type=" + vmParams.type
                     + " flags=0x" + Integer.toHexString(vmParams.flags)
@@ -6550,6 +6624,155 @@ for (final long delay : new long[]{ 50, 200, 500, 1000, 2000, 4000 }) {
         updateHeaderWaveState();
         if (activeLoginHelper != null) {
             activeLoginHelper.onHostVisibilityChanged(view == View.VISIBLE && !isLoggedIn);
+        }
+    }
+
+    public boolean isMenuStopped() {
+        return stopChecking || instance != this;
+    }
+
+    public boolean isActivityWindowOverlay() {
+        return !mIsWindowServiceOverlay;
+    }
+
+    public void ensureOverlayAttached() {
+        if (stopChecking || instance != this || rootFrame == null || mWindowManager == null) {
+            return;
+        }
+        if (mRootContainer != null && mRootContainer.getParent() != rootFrame) {
+            try {
+                if (mRootContainer.getParent() instanceof ViewGroup) {
+                    ((ViewGroup) mRootContainer.getParent()).removeView(mRootContainer);
+                }
+                rootFrame.addView(mRootContainer);
+            } catch (Throwable ignored) { }
+        }
+        if (vmParams == null) {
+            int iparams = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ? 2038 : 2002;
+            vmParams = new WindowManager.LayoutParams(
+                    WRAP_CONTENT, WRAP_CONTENT,
+                    iparams,
+                    8 | FLAG_TRANSLUCENT_STATUS | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                    PixelFormat.TRANSPARENT);
+            vmParams.gravity = 51;
+            vmParams.x = Preferences.readSavedWindowX(getContext, POS_X);
+            vmParams.y = Preferences.readSavedWindowY(getContext, effectivePosY);
+            vmParams.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                    | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN;
+        }
+        boolean attached = (rootFrame.getWindowToken() != null);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
+            attached = attached && rootFrame.isAttachedToWindow();
+        }
+        if (!attached) {
+            try {
+                if (Preferences.hasSavedWindowPosition(getContext)) {
+                    vmParams.x = Preferences.readSavedWindowX(getContext, vmParams.x);
+                    vmParams.y = Preferences.readSavedWindowY(getContext, vmParams.y);
+                }
+                mWindowManager.addView(rootFrame, vmParams);
+                keepInsideScreen();
+            } catch (IllegalStateException ignored) {
+            } catch (Throwable t) {
+                if (BuildConfig.SEC_DIAG) {
+                    SecurityNative.diagUi("ensureOverlayAttached failed: " + SecurityNative.diagException(t));
+                }
+            }
+        }
+        if (rootFrame.getVisibility() != View.VISIBLE) {
+            setVisibility(View.VISIBLE);
+        }
+        ensureVisualStateConsistent();
+    }
+
+    private void ensureVisualStateConsistent() {
+        if (stopChecking || instance != this) return;
+        if (mSavedCollapsedState) {
+            if (mCollapsed != null) {
+                if (mCollapsed.getVisibility() != View.VISIBLE) {
+                    mCollapsed.setVisibility(View.VISIBLE);
+                }
+                if (!mExplicitIconHidden && mCollapsed.getAlpha() < 0.05f) {
+                    mCollapsed.setAlpha(ICON_ALPHA);
+                }
+                if (mCollapsed.getScaleX() <= 0.05f || mCollapsed.getScaleY() <= 0.05f) {
+                    mCollapsed.setScaleX(1f);
+                    mCollapsed.setScaleY(1f);
+                }
+            }
+            if (!mExplicitIconHidden) {
+                if (startimage != null && startimage.getVisibility() != View.VISIBLE) {
+                    startimage.setVisibility(View.VISIBLE);
+                    startimage.setAlpha(1f);
+                }
+                if (mCollapsedWebView != null && mCollapsedWebView.getVisibility() != View.VISIBLE) {
+                    mCollapsedWebView.setVisibility(View.VISIBLE);
+                    mCollapsedWebView.setAlpha(ICON_ALPHA);
+                }
+            }
+            if (!mMenuCollapseAnimating && menuFrame != null && menuFrame.getVisibility() != View.GONE) {
+                menuFrame.setVisibility(View.GONE);
+            }
+        } else {
+            if (mCollapsed != null && mCollapsed.getVisibility() != View.GONE) {
+                mCollapsed.setVisibility(View.GONE);
+            }
+            if (menuFrame != null && menuFrame.getVisibility() != View.VISIBLE) {
+                menuFrame.setVisibility(View.VISIBLE);
+                menuFrame.setAlpha(1f);
+                menuFrame.setScaleX(1f);
+                menuFrame.setScaleY(1f);
+            }
+        }
+    }
+
+    public void reapplyWindowLayoutParams() {
+        if (stopChecking || instance != this || rootFrame == null || mWindowManager == null) return;
+        ensureOverlayAttached();
+        keepInsideScreen();
+        if (vmParams != null && rootFrame.getWindowToken() != null) {
+            try {
+                mWindowManager.updateViewLayout(rootFrame, vmParams);
+            } catch (Exception ignored) { }
+        }
+        if (isLoggedIn && menuFrame != null && menuFrame.getVisibility() == View.VISIBLE) {
+            ViewGroup.LayoutParams mlp = menuFrame.getLayoutParams();
+            int curW = (mlp != null && mlp.width > 0) ? mlp.width : menuFrame.getWidth();
+            int curH = (mlp != null && mlp.height > 0) ? mlp.height : menuFrame.getHeight();
+            if (curW > 0 && curH > 0) {
+                applyResponsiveScale(curW, curH);
+            }
+        }
+        updateHeaderWaveState();
+    }
+
+    public void onForegroundTick(boolean resumedFromBackground) {
+        if (stopChecking || instance != this) return;
+        ensureVisualStateConsistent();
+        if (resumedFromBackground) {
+            if (mSavedCollapsedState && !mExplicitIconHidden && mCollapsed != null) {
+                mCollapsed.animate().cancel();
+                mCollapsed.setVisibility(View.VISIBLE);
+                mCollapsed.setAlpha(ICON_ALPHA);
+                mCollapsed.setScaleX(1f);
+                mCollapsed.setScaleY(1f);
+                if (startimage != null) {
+                    startimage.setVisibility(View.VISIBLE);
+                    startimage.setAlpha(1f);
+                }
+                if (mCollapsedWebView != null) {
+                    mCollapsedWebView.setVisibility(View.VISIBLE);
+                    mCollapsedWebView.setAlpha(ICON_ALPHA);
+                }
+            }
+            keepInsideScreen();
+            updateHeaderWaveState();
+            if (isLoggedIn && !sessionReverifyInFlight) {
+                long elapsed = android.os.SystemClock.elapsedRealtime() - lastSessionVerifyElapsedMs;
+                if (lastSessionVerifyElapsedMs <= 0L || elapsed >= SESSION_REVERIFY_INTERVAL_MS) {
+                    runPeriodicSessionCheck();
+                }
+            }
         }
     }
 
@@ -6686,6 +6909,8 @@ private void setWindowFocusable(boolean focusable) {
         Preferences.onSessionCleared();
         stopChecking = true;
         isLoggedIn = false;
+        mMenuCollapseAnimating = false;
+        lastSessionVerifyElapsedMs = 0L;
         if (mTitleTitanic != null) {
             mTitleTitanic.cancel();
         }
