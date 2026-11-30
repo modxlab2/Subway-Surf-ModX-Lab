@@ -161,12 +161,8 @@ public class Main {
     public static void onDestroy() {
         Menu menu;
         synchronized (sLock) {
-            if (sMenu != null && !sMenu.isActivityWindowOverlay()) {
-                return;
-            }
             menu = sMenu;
             sMenu = null;
-            sLaunchAttempted.set(false);
         }
         if (menu != null) {
             try { menu.onDestroy(); } catch (Throwable ignored) { }

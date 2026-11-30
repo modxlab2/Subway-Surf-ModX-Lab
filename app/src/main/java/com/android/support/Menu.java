@@ -434,7 +434,6 @@ public class Menu {
     private static class ToggleHolder {
         int featNum;
         String featName;
-        View accessibleRow;
         ToggleView toggle;
         GradientDrawable rowBg;
         GradientDrawable pressedBg;
@@ -463,7 +462,6 @@ public class Menu {
     private static class SpinnerHolder {
         int featNum;
         String featName;
-        LinearLayout spinnerRow;
         TextView nameView;
         LinearLayout dropdownList;
         SvgIcon chevIcon;
@@ -573,14 +571,6 @@ private String activeSessionUser = "";
 private String activeSessionDeviceId = "";
 private boolean sessionReverifyInFlight = false;
 private Runnable sessionReverifyRunnable = null;
-private boolean mIsWindowServiceOverlay = false;
-private boolean mExplicitIconHidden = false;
-private boolean mSavedCollapsedState = true;
-private boolean mMenuCollapseAnimating = false;
-private WebView mCollapsedWebView = null;
-private final ArrayList<WebView> trackedWebViews = new ArrayList<WebView>();
-private final WeakHashMap<GradientDrawable, ValueAnimator> activeStrokeAnimators = new WeakHashMap<GradientDrawable, ValueAnimator>();
-private long lastSessionVerifyElapsedMs = 0L;
 private int lastRootScreenW = -1;
 private int lastRootScreenH = -1;
 private android.view.ViewTreeObserver.OnGlobalLayoutListener rootGlobalLayoutListener = null;
@@ -647,18 +637,8 @@ Preferences.init(context);
             effectivePosY = 10;
         }
 
-        int minW = dp(MIN_MENU_WIDTH_DP);
-        int minH = dp(MIN_MENU_HEIGHT_DP);
-        int maxInitW = Math.max(minW, screenW() - dp(10));
-        int maxInitH = Math.max(minH, screenH() - dp(8));
-        int defW = Math.min(dp(MENU_WIDTH), maxInitW);
-        int defH = Math.min(dp(MENU_HEIGHT), Math.max(minH, screenH() - effectivePosY - dp(8)));
-        int initW = Preferences.hasSavedWindowSize(context)
-                ? Math.max(minW, Math.min(Preferences.readSavedWindowWidth(context, defW), maxInitW))
-                : defW;
-        int initH = Preferences.hasSavedWindowSize(context)
-                ? Math.max(minH, Math.min(Preferences.readSavedWindowHeight(context, defH), maxInitH))
-                : defH;
+        int initW = Math.min(dp(MENU_WIDTH), Math.max(dp(MIN_MENU_WIDTH_DP), screenW() - dp(10)));
+        int initH = Math.min(dp(MENU_HEIGHT), Math.max(dp(MIN_MENU_HEIGHT_DP), screenH() - effectivePosY - dp(8)));
 
         // ---------------- Frame: crisp card border (ModX Lab #131312 + #31302E) ----------------
         menuFrame = new FrameLayout(context);
@@ -719,19 +699,8 @@ Preferences.init(context);
         int iconPx = (int) TypedValue.applyDimension(1, ICON_SIZE, safeDisplayMetrics(context));
         startimage.setLayoutParams(new FrameLayout.LayoutParams(iconPx, iconPx, Gravity.CENTER));
         startimage.setScaleType(ImageView.ScaleType.FIT_XY);
-        startimage.setContentDescription("Open ModX Lab menu");
-        try {
-            String rawIconB64 = Icon();
-            if (!TextUtils.isEmpty(rawIconB64)) {
-                byte[] decode = Base64.decode(rawIconB64, 0);
-                if (decode != null && decode.length > 0) {
-                    android.graphics.Bitmap bmp = BitmapFactory.decodeByteArray(decode, 0, decode.length);
-                    if (bmp != null) {
-                        startimage.setImageBitmap(bmp);
-                    }
-                }
-            }
-        } catch (Throwable ignored) { }
+        byte[] decode = Base64.decode(Icon(), 0);
+        startimage.setImageBitmap(BitmapFactory.decodeByteArray(decode, 0, decode.length));
         startimage.setOnTouchListener(onTouchListener());
 
         final String iconWebData = IconWebViewData();
@@ -751,8 +720,6 @@ Preferences.init(context);
 
         if (iconWebData != null && !iconWebData.isEmpty()) {
             wView = new WebView(context);
-            trackedWebViews.add(wView);
-            wView.setContentDescription("Open ModX Lab menu");
             wView.setLayoutParams(new FrameLayout.LayoutParams(iconPx, iconPx, Gravity.CENTER));
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 wView.setWebViewClient(new WebViewClient() {
@@ -762,33 +729,26 @@ Preferences.init(context);
                         if (parent instanceof ViewGroup) {
                             ((ViewGroup) parent).removeView(view);
                         }
-                        trackedWebViews.remove(view);
-                        if (mCollapsedWebView == view) mCollapsedWebView = null;
                         view.destroy();
                         return true;
                     }
                 });
             }
-            WebSettings ws = wView.getSettings();
-            ws.setCacheMode(WebSettings.LOAD_NO_CACHE);
-            ws.setJavaScriptEnabled(false);
-            ws.setAllowFileAccess(false);
-            ws.setAllowContentAccess(false);
             wView.loadData("<html><head></head><body style=\"margin:0;padding:0\">" + "<img src=\"" + iconWebData + "\" width=\"" + ICON_SIZE + "\" height=\"" + ICON_SIZE + "\"></body></html>", "text/html", "utf-8");
             wView.setBackgroundColor(0x00000000);
             wView.setAlpha(ICON_ALPHA);
+            wView.getSettings().setCacheMode(WebSettings.LOAD_NO_CACHE);
             wView.setOnTouchListener(onTouchListener());
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP && iconOutline != null) {
                 wView.setOutlineProvider(iconOutline);
                 wView.setClipToOutline(true);
             }
         }
-        mCollapsedWebView = wView;
 
         FrameLayout iconHolder = new FrameLayout(context);
         int holderPx = iconPx + dp(22);
         iconHolder.setLayoutParams(new RelativeLayout.LayoutParams(holderPx, holderPx));
-        iconHolder.setContentDescription("Open ModX Lab menu");
+        
         iconHolder.setOnTouchListener(onTouchListener());
         mCollapsed.addView(iconHolder);
 
@@ -1306,29 +1266,14 @@ Preferences.init(context);
 
     private void animateStroke(final GradientDrawable g, int from, int to) {
         if (g == null) return;
-        ValueAnimator prev = activeStrokeAnimators.remove(g);
-        if (prev != null) {
-            prev.cancel();
-        }
-        final ValueAnimator va = ValueAnimator.ofObject(new ArgbEvaluator(), from, to);
+        ValueAnimator va = ValueAnimator.ofObject(new ArgbEvaluator(), from, to);
         va.setDuration(200);
         va.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
                 @Override
                 public void onAnimationUpdate(ValueAnimator a) {
-                    if (!stopChecking) {
-                        g.setStroke(dp(1), (Integer) a.getAnimatedValue());
-                    }
+                    g.setStroke(dp(1), (Integer) a.getAnimatedValue());
                 }
             });
-        va.addListener(new AnimatorListenerAdapter() {
-                @Override
-                public void onAnimationEnd(Animator animation) {
-                    if (activeStrokeAnimators.get(g) == va) {
-                        activeStrokeAnimators.remove(g);
-                    }
-                }
-            });
-        activeStrokeAnimators.put(g, va);
         va.start();
     }
 
@@ -1406,20 +1351,8 @@ Preferences.init(context);
     // ================================================================
     private void expandMenu() {
         cancelAllDrags();
-        mExplicitIconHidden = false;
-        mSavedCollapsedState = false;
-        mMenuCollapseAnimating = false;
-        Preferences.saveWindowCollapsed(getContext, false);
-        if (mCollapsed != null) {
-            mCollapsed.animate().setListener(null);
-            mCollapsed.animate().cancel();
-            mCollapsed.setScaleX(1f);
-            mCollapsed.setScaleY(1f);
-            mCollapsed.setAlpha(ICON_ALPHA);
-            mCollapsed.setVisibility(View.GONE);
-        }
-        menuFrame.animate().setListener(null);
         menuFrame.animate().cancel();
+        mCollapsed.setVisibility(View.GONE);
         menuFrame.setVisibility(View.VISIBLE);
         menuFrame.setPivotX(0f);
         menuFrame.setPivotY(0f);
@@ -1469,33 +1402,12 @@ Preferences.init(context);
             activeLoginHelper.onHostVisibilityChanged(false);
         }
         setWindowFocusable(false);
-        mExplicitIconHidden = (iconAlpha <= 0.01f);
-        mSavedCollapsedState = true;
-        mMenuCollapseAnimating = true;
-        Preferences.saveWindowCollapsed(getContext, true);
+        mCollapsed.setVisibility(View.VISIBLE);
+        mCollapsed.setAlpha(iconAlpha);
+        mCollapsed.setScaleX(0.75f);
+        mCollapsed.setScaleY(0.75f);
+        mCollapsed.animate().scaleX(1f).scaleY(1f).setDuration(240).setInterpolator(new DecelerateInterpolator(1.4f)).start();
 
-        if (mCollapsed != null) {
-            mCollapsed.animate().setListener(null);
-            mCollapsed.animate().cancel();
-            mCollapsed.setVisibility(View.VISIBLE);
-            mCollapsed.setAlpha(mExplicitIconHidden ? 0f : ICON_ALPHA);
-            mCollapsed.setScaleX(0.75f);
-            mCollapsed.setScaleY(0.75f);
-            mCollapsed.animate().scaleX(1f).scaleY(1f).setDuration(240)
-                    .setInterpolator(new DecelerateInterpolator(1.4f)).start();
-        }
-        if (!mExplicitIconHidden) {
-            if (startimage != null) {
-                startimage.setVisibility(View.VISIBLE);
-                startimage.setAlpha(1f);
-            }
-            if (mCollapsedWebView != null) {
-                mCollapsedWebView.setVisibility(View.VISIBLE);
-                mCollapsedWebView.setAlpha(ICON_ALPHA);
-            }
-        }
-
-        menuFrame.animate().setListener(null);
         menuFrame.animate().cancel();
         menuFrame.animate()
             .alpha(0f).scaleX(0.94f).scaleY(0.94f)
@@ -1504,10 +1416,6 @@ Preferences.init(context);
             .withEndAction(new Runnable() {
                 @Override
                 public void run() {
-                    mMenuCollapseAnimating = false;
-                    if (!mSavedCollapsedState || mCollapsed == null || mCollapsed.getVisibility() != View.VISIBLE) {
-                        return;
-                    }
                     if (menuFrame != null) {
                         menuFrame.setVisibility(View.GONE);
                         menuFrame.setAlpha(1f);
@@ -2224,10 +2132,6 @@ Preferences.init(context);
                                 activeLoginHelper.setMenuWindowDragging(false);
                             }
                         }
-                        if (hasDraggedResize && menuFrame != null && menuFrame.getLayoutParams() != null) {
-                            ViewGroup.LayoutParams savedLp = menuFrame.getLayoutParams();
-                            Preferences.saveWindowSize(getContext, savedLp.width, savedLp.height);
-                        }
                         return true;
                     }
             }
@@ -2694,8 +2598,8 @@ Preferences.init(context);
                                 }
                             }
                             if (moved) {
-                                if (menuFrame != null) menuFrame.setAlpha(0.7f);
-                                if (mCollapsed != null && !mExplicitIconHidden) mCollapsed.setAlpha(0.6f);
+                                menuFrame.setAlpha(0.7f);
+                                mCollapsed.setAlpha(0.6f);
                                 moveWindow(initialX + (int) dx, initialY + (int) dy);
                             }
                             return true;
@@ -2703,14 +2607,9 @@ Preferences.init(context);
 
                     case MotionEvent.ACTION_UP:
                     case MotionEvent.ACTION_CANCEL:
-                        if (menuFrame != null) menuFrame.setAlpha(1f);
-                        if (mCollapsed != null) {
-                            mCollapsed.setAlpha(mExplicitIconHidden ? 0f : ICON_ALPHA);
-                        }
+                        menuFrame.setAlpha(1f);
+                        mCollapsed.setAlpha(1f);
                         setAncestorsDisallowIntercept(view, false);
-                        if (moved && vmParams != null) {
-                            Preferences.saveWindowPosition(getContext, vmParams.x, vmParams.y);
-                        }
                         if (moved && !isLoggedIn && activeLoginHelper != null) {
                             activeLoginHelper.setMenuWindowDragging(false);
                         }
@@ -5212,7 +5111,6 @@ Preferences.init(context);
 
         row.addView(textCol);
         row.addView(icon);
-        row.setContentDescription("Reset tab and item order");
 
         addPressAnim(row);
         row.setOnClickListener(new View.OnClickListener() {
@@ -5722,9 +5620,6 @@ Preferences.init(context);
                 ((SvgIcon) h.iconDrawable).setColor(targetColor);
             }
         }
-        if (h.root != null) {
-            h.root.setContentDescription(h.name + (selected ? " tab, selected" : " tab"));
-        }
     }
 
     private void selectTab(TabHolder selected) {
@@ -5966,7 +5861,6 @@ private void resetWindowSizeToDefault() {
     ViewGroup.LayoutParams lp = menuFrame.getLayoutParams();
     if (lp == null) return;
     loginUserResized = false;
-    Preferences.resetSavedWindowSize(getContext);
     int minW = dp(MIN_MENU_WIDTH_DP);
     int minH = dp(MIN_MENU_HEIGHT_DP);
     int targetW = Math.min(dp(MENU_WIDTH), Math.max(minW, screenW() - dp(10)));
@@ -6177,12 +6071,11 @@ private void runPeriodicSessionCheck() {
                         activeSessionToken = fFreshToken;
                         activeSessionUser = fUserOut;
                         activeSessionDeviceId = deviceIdToCheck;
-                        lastSessionVerifyElapsedMs = android.os.SystemClock.elapsedRealtime();
                         startPeriodicSessionCheck(SESSION_REVERIFY_INTERVAL_MS);
                     } else if (isSessionRevokedReason(fReason)) {
                         forceLogoutToLogin(fReason);
                     } else {
-                        // Offline or transient network error: retry faster without false lockdown
+                        // Offline or transient network error: retry faster within 25m monotonic TTL
                         startPeriodicSessionCheck(SESSION_REVERIFY_RETRY_MS);
                     }
                 }
@@ -6192,7 +6085,6 @@ private void runPeriodicSessionCheck() {
 }
 
 private void forceLogoutToLogin(final String reason) {
-    lastSessionVerifyElapsedMs = 0L;
     SecureTokenStore.clearToken(getContext);
     SecurityNative.clearVerifiedSession();
     Preferences.onSessionCleared();
@@ -6334,7 +6226,6 @@ private void showLoginScreen(final String forcedLogoutReason) {
                     : (menuFrame != null && menuFrame.getHeight() > 0 ? menuFrame.getHeight() : dp(MENU_HEIGHT));
             applyResponsiveScale(postW, postH);
             updateHeaderWaveState();
-            lastSessionVerifyElapsedMs = android.os.SystemClock.elapsedRealtime();
             startPeriodicSessionCheck();
         }
     });
@@ -6476,9 +6367,6 @@ private void showLoginScreen(final String forcedLogoutReason) {
                         super.dispatchTouchEvent(ev);
                     }
                     if (wasDragging) {
-                        if (vmParams != null) {
-                            Preferences.saveWindowPosition(getContext, vmParams.x, vmParams.y);
-                        }
                         loginHelper.setMenuWindowDragging(false);
                     } else if (action == MotionEvent.ACTION_UP
                             && !loginHelper.isTouchOnShowCheck(ev.getRawX(), ev.getRawY())) {
@@ -6616,18 +6504,16 @@ for (final long delay : new long[]{ 50, 200, 500, 1000, 2000, 4000 }) {
 }
     @SuppressLint("WrongConstant")
     public void SetWindowManagerWindowService() {
-        mIsWindowServiceOverlay = true;
         int iparams = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ? 2038 : 2002;
         vmParams = new WindowManager.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, iparams, 8 | FLAG_TRANSLUCENT_STATUS, -3);
         vmParams.gravity = 51;
-        vmParams.x = Preferences.readSavedWindowX(getContext, POS_X);
-        vmParams.y = Preferences.readSavedWindowY(getContext, effectivePosY);
+        vmParams.x = POS_X;
+        vmParams.y = effectivePosY;
         vmParams.flags |= WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
-        vmParams.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
-                               | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN;
+    vmParams.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                           | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN;
         mWindowManager = (WindowManager) getContext.getSystemService(getContext.WINDOW_SERVICE);
         mWindowManager.addView(rootFrame, vmParams);
-        keepInsideScreen();
         overlayRequired = true;
         if (BuildConfig.SEC_DIAG) {
             SecurityNative.diagUi("Menu window added (service): type=" + vmParams.type
@@ -6638,14 +6524,12 @@ for (final long delay : new long[]{ 50, 200, 500, 1000, 2000, 4000 }) {
 
     @SuppressLint("WrongConstant")
     public void SetWindowManagerActivity() {
-        mIsWindowServiceOverlay = false;
         vmParams = new WindowManager.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, POS_X, POS_Y, WindowManager.LayoutParams.TYPE_APPLICATION, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_IN_OVERSCAN | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN | WindowManager.LayoutParams.FLAG_SPLIT_TOUCH, PixelFormat.TRANSPARENT);
         vmParams.gravity = 51;
-        vmParams.x = Preferences.readSavedWindowX(getContext, POS_X);
-        vmParams.y = Preferences.readSavedWindowY(getContext, effectivePosY);
+        vmParams.x = POS_X;
+        vmParams.y = effectivePosY;
         mWindowManager = ((Activity) getContext).getWindowManager();
         mWindowManager.addView(rootFrame, vmParams);
-        keepInsideScreen();
         if (BuildConfig.SEC_DIAG) {
             SecurityNative.diagUi("Menu window added (activity): type=" + vmParams.type
                     + " flags=0x" + Integer.toHexString(vmParams.flags)
@@ -6666,155 +6550,6 @@ for (final long delay : new long[]{ 50, 200, 500, 1000, 2000, 4000 }) {
         updateHeaderWaveState();
         if (activeLoginHelper != null) {
             activeLoginHelper.onHostVisibilityChanged(view == View.VISIBLE && !isLoggedIn);
-        }
-    }
-
-    public boolean isMenuStopped() {
-        return stopChecking || instance != this;
-    }
-
-    public boolean isActivityWindowOverlay() {
-        return !mIsWindowServiceOverlay;
-    }
-
-    public void ensureOverlayAttached() {
-        if (stopChecking || instance != this || rootFrame == null || mWindowManager == null) {
-            return;
-        }
-        if (mRootContainer != null && mRootContainer.getParent() != rootFrame) {
-            try {
-                if (mRootContainer.getParent() instanceof ViewGroup) {
-                    ((ViewGroup) mRootContainer.getParent()).removeView(mRootContainer);
-                }
-                rootFrame.addView(mRootContainer);
-            } catch (Throwable ignored) { }
-        }
-        if (vmParams == null) {
-            int iparams = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ? 2038 : 2002;
-            vmParams = new WindowManager.LayoutParams(
-                    WRAP_CONTENT, WRAP_CONTENT,
-                    iparams,
-                    8 | FLAG_TRANSLUCENT_STATUS | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-                    PixelFormat.TRANSPARENT);
-            vmParams.gravity = 51;
-            vmParams.x = Preferences.readSavedWindowX(getContext, POS_X);
-            vmParams.y = Preferences.readSavedWindowY(getContext, effectivePosY);
-            vmParams.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
-                    | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN;
-        }
-        boolean attached = (rootFrame.getWindowToken() != null);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
-            attached = attached && rootFrame.isAttachedToWindow();
-        }
-        if (!attached) {
-            try {
-                if (Preferences.hasSavedWindowPosition(getContext)) {
-                    vmParams.x = Preferences.readSavedWindowX(getContext, vmParams.x);
-                    vmParams.y = Preferences.readSavedWindowY(getContext, vmParams.y);
-                }
-                mWindowManager.addView(rootFrame, vmParams);
-                keepInsideScreen();
-            } catch (IllegalStateException ignored) {
-            } catch (Throwable t) {
-                if (BuildConfig.SEC_DIAG) {
-                    SecurityNative.diagUi("ensureOverlayAttached failed: " + SecurityNative.diagException(t));
-                }
-            }
-        }
-        if (rootFrame.getVisibility() != View.VISIBLE) {
-            setVisibility(View.VISIBLE);
-        }
-        ensureVisualStateConsistent();
-    }
-
-    private void ensureVisualStateConsistent() {
-        if (stopChecking || instance != this) return;
-        if (mSavedCollapsedState) {
-            if (mCollapsed != null) {
-                if (mCollapsed.getVisibility() != View.VISIBLE) {
-                    mCollapsed.setVisibility(View.VISIBLE);
-                }
-                if (!mExplicitIconHidden && mCollapsed.getAlpha() < 0.05f) {
-                    mCollapsed.setAlpha(ICON_ALPHA);
-                }
-                if (mCollapsed.getScaleX() <= 0.05f || mCollapsed.getScaleY() <= 0.05f) {
-                    mCollapsed.setScaleX(1f);
-                    mCollapsed.setScaleY(1f);
-                }
-            }
-            if (!mExplicitIconHidden) {
-                if (startimage != null && startimage.getVisibility() != View.VISIBLE) {
-                    startimage.setVisibility(View.VISIBLE);
-                    startimage.setAlpha(1f);
-                }
-                if (mCollapsedWebView != null && mCollapsedWebView.getVisibility() != View.VISIBLE) {
-                    mCollapsedWebView.setVisibility(View.VISIBLE);
-                    mCollapsedWebView.setAlpha(ICON_ALPHA);
-                }
-            }
-            if (!mMenuCollapseAnimating && menuFrame != null && menuFrame.getVisibility() != View.GONE) {
-                menuFrame.setVisibility(View.GONE);
-            }
-        } else {
-            if (mCollapsed != null && mCollapsed.getVisibility() != View.GONE) {
-                mCollapsed.setVisibility(View.GONE);
-            }
-            if (menuFrame != null && menuFrame.getVisibility() != View.VISIBLE) {
-                menuFrame.setVisibility(View.VISIBLE);
-                menuFrame.setAlpha(1f);
-                menuFrame.setScaleX(1f);
-                menuFrame.setScaleY(1f);
-            }
-        }
-    }
-
-    public void reapplyWindowLayoutParams() {
-        if (stopChecking || instance != this || rootFrame == null || mWindowManager == null) return;
-        ensureOverlayAttached();
-        keepInsideScreen();
-        if (vmParams != null && rootFrame.getWindowToken() != null) {
-            try {
-                mWindowManager.updateViewLayout(rootFrame, vmParams);
-            } catch (Exception ignored) { }
-        }
-        if (isLoggedIn && menuFrame != null && menuFrame.getVisibility() == View.VISIBLE) {
-            ViewGroup.LayoutParams mlp = menuFrame.getLayoutParams();
-            int curW = (mlp != null && mlp.width > 0) ? mlp.width : menuFrame.getWidth();
-            int curH = (mlp != null && mlp.height > 0) ? mlp.height : menuFrame.getHeight();
-            if (curW > 0 && curH > 0) {
-                applyResponsiveScale(curW, curH);
-            }
-        }
-        updateHeaderWaveState();
-    }
-
-    public void onForegroundTick(boolean resumedFromBackground) {
-        if (stopChecking || instance != this) return;
-        ensureVisualStateConsistent();
-        if (resumedFromBackground) {
-            if (mSavedCollapsedState && !mExplicitIconHidden && mCollapsed != null) {
-                mCollapsed.animate().cancel();
-                mCollapsed.setVisibility(View.VISIBLE);
-                mCollapsed.setAlpha(ICON_ALPHA);
-                mCollapsed.setScaleX(1f);
-                mCollapsed.setScaleY(1f);
-                if (startimage != null) {
-                    startimage.setVisibility(View.VISIBLE);
-                    startimage.setAlpha(1f);
-                }
-                if (mCollapsedWebView != null) {
-                    mCollapsedWebView.setVisibility(View.VISIBLE);
-                    mCollapsedWebView.setAlpha(ICON_ALPHA);
-                }
-            }
-            keepInsideScreen();
-            updateHeaderWaveState();
-            if (isLoggedIn && !sessionReverifyInFlight) {
-                long elapsed = android.os.SystemClock.elapsedRealtime() - lastSessionVerifyElapsedMs;
-                if (lastSessionVerifyElapsedMs <= 0L || elapsed >= SESSION_REVERIFY_INTERVAL_MS) {
-                    runPeriodicSessionCheck();
-                }
-            }
         }
     }
 
@@ -6951,8 +6686,6 @@ private void setWindowFocusable(boolean focusable) {
         Preferences.onSessionCleared();
         stopChecking = true;
         isLoggedIn = false;
-        mMenuCollapseAnimating = false;
-        lastSessionVerifyElapsedMs = 0L;
         if (mTitleTitanic != null) {
             mTitleTitanic.cancel();
         }
@@ -6975,10 +6708,6 @@ private void setWindowFocusable(boolean focusable) {
             focusAnimator.cancel();
             focusAnimator = null;
         }
-        for (ValueAnimator va : activeStrokeAnimators.values()) {
-            if (va != null) va.cancel();
-        }
-        activeStrokeAnimators.clear();
         if (mHideHoldProgress != null) {
             mHideHoldProgress.animate().cancel();
         }
@@ -7028,25 +6757,6 @@ private void setWindowFocusable(boolean focusable) {
             activeLoginHelper.cleanup();
             activeLoginHelper = null;
         }
-        for (int i = 0; i < trackedWebViews.size(); i++) {
-            WebView wv = trackedWebViews.get(i);
-            if (wv != null) {
-                try {
-                    ViewParent vp = wv.getParent();
-                    if (vp instanceof ViewGroup) ((ViewGroup) vp).removeView(wv);
-                    wv.stopLoading();
-                    wv.loadUrl("about:blank");
-                    wv.clearHistory();
-                    wv.removeAllViews();
-                    wv.destroy();
-                } catch (Throwable ignored) { }
-            }
-        }
-        trackedWebViews.clear();
-        mCollapsedWebView = null;
-        if (startimage != null) {
-            startimage.setImageDrawable(null);
-        }
         if (rootFrame != null && mWindowManager != null) {
             try { rootFrame.removeView(mRootContainer); } catch (Exception ignored) { }
             try { mWindowManager.removeView(rootFrame); } catch (Exception ignored) { }
@@ -7054,7 +6764,6 @@ private void setWindowFocusable(boolean focusable) {
         if (tpPadView != null && tpPadWindowManager != null) {
             try { tpPadWindowManager.removeView(tpPadView); } catch (Exception ignored) { }
         }
-        mainHandler.removeCallbacksAndMessages(null);
         if (instance == this) {
             instance = null;
         }
@@ -7430,9 +7139,6 @@ private void setWindowFocusable(boolean focusable) {
         if (holder.hexView != null) {
             holder.hexView.setText(hex(color));
         }
-        if (holder.row != null && holder.featName != null) {
-            holder.row.setContentDescription(holder.featName + ", color " + hex(color));
-        }
     }
 
     private void featureList(String[] listFT, LinearLayout linearLayout) {
@@ -7567,23 +7273,19 @@ private void setWindowFocusable(boolean focusable) {
         }
 
         final ToggleHolder holder = new ToggleHolder();
-        holder.featNum       = featNum;
-        holder.featName      = featName;
-        holder.accessibleRow = topRow;
-        holder.toggle        = toggle;
-        holder.rowBg         = rowBg;
-        holder.pressedBg     = pressedBg;
-        holder.state         = new boolean[]{ initial };
-        holder.defaultVal    = swiOn;
+        holder.featNum    = featNum;
+        holder.featName   = featName;
+        holder.toggle     = toggle;
+        holder.rowBg      = rowBg;
+        holder.pressedBg  = pressedBg;
+        holder.state      = new boolean[]{ initial };
+        holder.defaultVal = swiOn;
         mToggles.put(featNum, holder);
-        topRow.setFocusable(true);
-        topRow.setContentDescription(featName + (initial ? ", on" : ", off"));
 
         toggle.setListener(new ToggleView.Listener() {
             @Override
             public void onChanged(boolean bool) {
                 holder.state[0] = bool;
-                topRow.setContentDescription(featName + (bool ? ", on" : ", off"));
                 int targetStroke = bool ? ModxTheme.accentLine(ToggleON) : ModxTheme.LINE;
                 animateStroke(rowBg,
                         bool ? ModxTheme.LINE : ModxTheme.accentLine(ToggleON),
@@ -7705,7 +7407,6 @@ private void setWindowFocusable(boolean focusable) {
         chip.setLayoutParams(new LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT));
         int displayStart = (featNum == 103) ? (startVal + 30) : startVal;
         chip.setText(String.valueOf(displayStart));
-        chip.setContentDescription(featName + " value " + displayStart + ", tap to edit, hold to reset");
         chip.setTextColor(COLOR_ACCENT);
         chip.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         chip.setTextSize(11.5f);
@@ -7720,7 +7421,6 @@ private void setWindowFocusable(boolean focusable) {
         head.addView(chip);
 
         final SeekBar seekBar = new SeekBar(getContext);
-        seekBar.setContentDescription(featName);
         LinearLayout.LayoutParams sbLp = new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT);
         sbLp.setMargins(0, dp(8), 0, 0);
         seekBar.setLayoutParams(sbLp);
@@ -7764,7 +7464,6 @@ private void setWindowFocusable(boolean focusable) {
                     }
                     int disp = (featNum == 103) ? (val + 30) : val;
                     chip.setText(String.valueOf(disp));
-                    chip.setContentDescription(featName + " value " + disp + ", tap to edit, hold to reset");
                     if (z) {
                         ModxTheme.hapticTick(s);
                     }
@@ -7930,7 +7629,6 @@ private void setWindowFocusable(boolean focusable) {
 
             ghostBtn.addView(icon);
             ghostBtn.addView(labelTv);
-            ghostBtn.setContentDescription("Reset menu color to default");
             addPressAnim(ghostBtn);
             ghostBtn.setOnClickListener(new View.OnClickListener() {
                 @Override
@@ -7989,7 +7687,6 @@ private void setWindowFocusable(boolean focusable) {
         row.addView(dot);
 
         applyMenuColorRowStyle(dot, hexTv, color);
-        row.setContentDescription(label + ", " + hex(color));
         if (featNum == -29) {
             mMenuColorRow = row;
             mMenuColorDot = dot;
@@ -8072,7 +7769,6 @@ private void setWindowFocusable(boolean focusable) {
 
         row.addView(textCol);
         row.addView(icon);
-        row.setContentDescription("Reset window size");
 
         addPressAnim(row);
         row.setOnClickListener(new View.OnClickListener() {
@@ -8094,7 +7790,6 @@ private void setWindowFocusable(boolean focusable) {
         button.setAllCaps(false);
         button.setTextColor(COLOR_ACCENT);
         button.setText(featName);
-        button.setContentDescription(featName + ", opens link");
         button.setTypeface(fontBold);
         button.setTextSize(14f);
         button.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
@@ -8117,19 +7812,10 @@ private void setWindowFocusable(boolean focusable) {
                 @Override
                 public void onClick(View v) {
                     ModxTheme.hapticTap(v);
-                    try {
-                        Uri parsed = Uri.parse(url != null ? url.trim() : "");
-                        String scheme = parsed.getScheme();
-                        if (scheme == null || (!"https".equalsIgnoreCase(scheme) && !"http".equalsIgnoreCase(scheme))) {
-                            showMenuToast("Invalid link");
-                            return;
-                        }
-                        Intent intent = new Intent(Intent.ACTION_VIEW, parsed);
-                        intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                        getContext.startActivity(intent);
-                    } catch (Exception e) {
-                        showMenuToast("Unable to open link");
-                    }
+                    Intent intent = new Intent(Intent.ACTION_VIEW);
+                    intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    intent.setData(Uri.parse(url));
+                    getContext.startActivity(intent);
                 }
             });
         mLinkButtons.add(button);
@@ -8150,7 +7836,6 @@ private void setWindowFocusable(boolean focusable) {
                     ModxTheme.withAlpha(ModxTheme.FG, 0x1A), ModxTheme.RADIUS_DP));
             button.setText(Html.fromHtml(name + "  <font color='" + hex(ModxTheme.SUBTLE) + "'><b>OFF</b></font>"));
         }
-        button.setContentDescription(name + (on ? ", on" : ", off"));
     }
 
     private String modeSummaryFor(int featNum) {
@@ -8315,7 +8000,6 @@ private void setWindowFocusable(boolean focusable) {
         }
         updateModeBadgeFit(h, tokens);
         fitModeTitle(h, tokens);
-        h.row.setContentDescription(h.name + (on ? ", active" : ", inactive"));
     }
 
     private void ButtonOnOff(LinearLayout linLayout, final int featNum, String featName, final boolean switchedOn) {
@@ -8453,7 +8137,6 @@ private void setWindowFocusable(boolean focusable) {
             row.setPadding(dp(12), dp(12), dp(12), dp(12));
             row.setClickable(true);
             row.setFocusable(true);
-            row.setContentDescription(finalfeatName + ", tap to reset with 8 second undo");
             row.setBackground(ModxTheme.withInteractiveRipple(
                     getContext, ModxTheme.cardInteractiveSurface(getContext, ModxTheme.LINE),
                     ModxTheme.withAlpha(ModxTheme.FG, 0x1A), ModxTheme.RADIUS_DP));
@@ -8788,7 +8471,6 @@ private void setWindowFocusable(boolean focusable) {
         row.setPadding(dp(12), dp(12), dp(12), dp(12));
         row.setClickable(true);
         row.setFocusable(true);
-        row.setContentDescription(label + ", opens Telegram");
         row.setBackground(ModxTheme.telegramButtonBg(getContext));
 
         ImageView icon = new ImageView(getContext);
@@ -8874,9 +8556,6 @@ private void setWindowFocusable(boolean focusable) {
         try {
             boolean prev = h.state[0];
             h.state[0] = newState;
-            if (h.accessibleRow != null) {
-                h.accessibleRow.setContentDescription(h.featName + (newState ? ", on" : ", off"));
-            }
             if (h.toggle.isChecked() != newState) {
                 h.toggle.setChecked(newState, true);
             } else {
@@ -8982,7 +8661,6 @@ private void setWindowFocusable(boolean focusable) {
             h.seekBar.setProgress(clamped);
             int disp = (featNum == 103) ? (clamped + 30) : clamped;
             h.chip.setText(String.valueOf(disp));
-            h.chip.setContentDescription(h.featName + " value " + disp + ", tap to edit, hold to reset");
         } finally {
             endProgrammaticUpdate();
         }
@@ -9014,9 +8692,6 @@ private void setWindowFocusable(boolean focusable) {
 
         h.currentIdx = clamped;
         h.nameView.setText(h.featName + ": " + h.items[clamped]);
-        if (h.spinnerRow != null) {
-            h.spinnerRow.setContentDescription(h.featName + ", selected " + h.items[clamped]);
-        }
         for (int j = 0; j < h.dropdownList.getChildCount(); j++) {
             View child = h.dropdownList.getChildAt(j);
             if (child instanceof TextView) {
@@ -9169,8 +8844,6 @@ private void setWindowFocusable(boolean focusable) {
         final int savedIdx = Preferences.readInitialInt(featName, featNum, 0);
         final int initIdx = (savedIdx >= 0 && savedIdx < lists.size()) ? savedIdx : 0;
         tvName.setText(featName + ": " + lists.get(initIdx));
-        spinnerRow.setFocusable(true);
-        spinnerRow.setContentDescription(featName + ", selected " + lists.get(initIdx));
 
         final LinearLayout dropdownList = new LinearLayout(ctx);
         mDragIgnoredViews.put(dropdownList, Boolean.TRUE);
@@ -9235,7 +8908,6 @@ private void setWindowFocusable(boolean focusable) {
         SpinnerHolder spHolder = new SpinnerHolder();
         spHolder.featNum      = featNum;
         spHolder.featName     = featName;
-        spHolder.spinnerRow   = spinnerRow;
         spHolder.nameView     = tvName;
         spHolder.dropdownList = dropdownList;
         spHolder.chevIcon     = chevIcon;
@@ -9629,8 +9301,6 @@ private void setWindowFocusable(boolean focusable) {
         mCollapse = collapseSub;
 
         LinearLayout headRow = new LinearLayout(getContext);
-        headRow.setFocusable(true);
-        headRow.setContentDescription(text + ", expandable section");
         headRow.setOrientation(LinearLayout.HORIZONTAL);
         headRow.setGravity(Gravity.CENTER_VERTICAL);
         headRow.setMinimumHeight(dp(48));
@@ -9839,8 +9509,6 @@ private void setWindowFocusable(boolean focusable) {
         accordion.setBackground(ModxTheme.cardSurface(getContext, ModxTheme.LINE));
 
         LinearLayout headRow = new LinearLayout(getContext);
-        headRow.setFocusable(true);
-        headRow.setContentDescription(title + ", expandable details");
         headRow.setOrientation(LinearLayout.HORIZONTAL);
         headRow.setGravity(Gravity.CENTER_VERTICAL);
         headRow.setMinimumHeight(dp(48));
@@ -9970,8 +9638,6 @@ private void setWindowFocusable(boolean focusable) {
             accordion.setBackground(ModxTheme.cardSurface(getContext, ModxTheme.LINE));
 
             LinearLayout headRow = new LinearLayout(getContext);
-            headRow.setFocusable(true);
-            headRow.setContentDescription("What do the modes do?, expandable guide");
             headRow.setOrientation(LinearLayout.HORIZONTAL);
             headRow.setGravity(Gravity.CENTER_VERTICAL);
             headRow.setMinimumHeight(dp(48));
@@ -10069,7 +9735,6 @@ private void setWindowFocusable(boolean focusable) {
 
     private void WebTextView(LinearLayout linLayout, String text) {
         WebView wView = new WebView(getContext);
-        trackedWebViews.add(wView);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             wView.setWebViewClient(new WebViewClient() {
                 @Override
@@ -10078,20 +9743,15 @@ private void setWindowFocusable(boolean focusable) {
                     if (parent instanceof ViewGroup) {
                         ((ViewGroup) parent).removeView(view);
                     }
-                    trackedWebViews.remove(view);
                     view.destroy();
                     return true;
                 }
             });
         }
-        WebSettings ws = wView.getSettings();
-        ws.setCacheMode(WebSettings.LOAD_NO_CACHE);
-        ws.setJavaScriptEnabled(false);
-        ws.setAllowFileAccess(false);
-        ws.setAllowContentAccess(false);
         wView.loadData(text, "text/html", "utf-8");
         wView.setBackgroundColor(0x00000000);
         wView.setPadding(0, dp(4), 0, dp(4));
+        wView.getSettings().setCacheMode(WebSettings.LOAD_NO_CACHE);
         linLayout.addView(wView);
     }
 
@@ -10129,9 +9789,6 @@ private void setWindowFocusable(boolean focusable) {
     private void updateThemedControlsInPlace() {
         if (mMenuColorDot != null || mMenuColorHex != null) {
             applyMenuColorRowStyle(mMenuColorDot, mMenuColorHex, COLOR_ACCENT);
-        }
-        if (mMenuColorRow != null) {
-            mMenuColorRow.setContentDescription("Menu color, " + hex(COLOR_ACCENT));
         }
         for (ToggleHolder th : mToggles.values()) {
             if (th.toggle != null) {
@@ -10990,7 +10647,6 @@ private void showMenuColorPickerDialog() {
 
     Button resetBtn = new Button(getContext);
     resetBtn.setText("Reset");
-    resetBtn.setContentDescription("Reset menu color to default");
     resetBtn.setAllCaps(false);
     resetBtn.setTypeface(fontMedium);
     resetBtn.setTextSize(11f);
@@ -11058,7 +10714,6 @@ private void showMenuColorPickerDialog() {
             ModxTheme.RADIUS_DP));
     origChip.setClickable(true);
     origChip.setFocusable(true);
-    origChip.setContentDescription("Restore original color " + hex(mColorPickerOriginalColor));
 
     View origDot = new View(getContext);
     origDot.setLayoutParams(new LinearLayout.LayoutParams(dp(14), dp(14)));
@@ -11931,8 +11586,6 @@ private class TeleportPadView extends View {
         labelPaint.setFakeBoldText(true);
 
         setClickable(true);
-        setFocusable(true);
-        setContentDescription("Teleport pad, tap or drag to set target");
     }
 
     void setAccentColor(int c) {

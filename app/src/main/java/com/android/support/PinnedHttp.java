@@ -266,19 +266,12 @@ public final class PinnedHttp {
         }
     }
 
-    private static final int MAX_RESPONSE_CHARS = 2 * 1024 * 1024;
-
     private static String readStream(InputStream is) throws Exception {
         BufferedReader br = new BufferedReader(new InputStreamReader(is, "UTF-8"));
         try {
             StringBuilder sb = new StringBuilder();
             String line;
-            while ((line = br.readLine()) != null) {
-                if (sb.length() + line.length() > MAX_RESPONSE_CHARS) {
-                    throw new java.io.IOException("Response exceeds 2MB limit");
-                }
-                sb.append(line);
-            }
+            while ((line = br.readLine()) != null) sb.append(line);
             return sb.toString();
         } finally {
             try { br.close(); } catch (Exception ignored) { }

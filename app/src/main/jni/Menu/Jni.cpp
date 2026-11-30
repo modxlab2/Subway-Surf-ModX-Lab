@@ -66,14 +66,7 @@ bool startService(JNIEnv *env, jobject ctx){
         return false;
     }
     jmethodID newIntent = env->GetMethodID(intentClass, OBFUSCATE("<init>"), OBFUSCATE("(Landroid/content/Context;Ljava/lang/Class;)V"));
-    jmethodID startServiceMid = nullptr;
-    if (api_level() >= 26) {
-        startServiceMid = env->GetMethodID(native_context, OBFUSCATE("startForegroundService"), OBFUSCATE("(Landroid/content/Intent;)Landroid/content/ComponentName;"));
-        if (env->ExceptionCheck()) env->ExceptionClear();
-    }
-    if (!startServiceMid) {
-        startServiceMid = env->GetMethodID(native_context, OBFUSCATE("startService"), OBFUSCATE("(Landroid/content/Intent;)Landroid/content/ComponentName;"));
-    }
+    jmethodID startServiceMid = env->GetMethodID(native_context, OBFUSCATE("startService"), OBFUSCATE("(Landroid/content/Intent;)Landroid/content/ComponentName;"));
     if (!newIntent || !startServiceMid) {
         if (env->ExceptionCheck()) env->ExceptionClear();
         env->DeleteLocalRef(native_context);

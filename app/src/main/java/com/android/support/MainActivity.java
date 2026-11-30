@@ -6,16 +6,12 @@ import android.os.Bundle;
 
 public class MainActivity extends Activity {
 
-    private static final String KEY_HAS_LAUNCHED = "mxl_has_launched";
     public String GameActivity = "com.sybogames.chili.multidex.ChiliMultidexSupportActivity";
     public boolean hasLaunched = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        if (savedInstanceState != null) {
-            hasLaunched = savedInstanceState.getBoolean(KEY_HAS_LAUNCHED, false);
-        }
 
         // ============================================================
         // ★ STEP 1: Install crash handler BEFORE anything else
@@ -47,14 +43,6 @@ public class MainActivity extends Activity {
         // ★ STEP 3: Start the mod menu
         // ============================================================
         Main.Start(this);
-    }
-
-    @Override
-    protected void onSaveInstanceState(Bundle outState) {
-        super.onSaveInstanceState(outState);
-        if (outState != null) {
-            outState.putBoolean(KEY_HAS_LAUNCHED, hasLaunched);
-        }
     }
 
     @Override

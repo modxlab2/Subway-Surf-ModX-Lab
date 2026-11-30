@@ -1295,7 +1295,6 @@ static bool verifyTokenInternal(const std::string& token,
                                 const std::string& expectedNonce,
                                 int64_t* outExpiryMs,
                                 int64_t* outSessionTtlMs,
-                                bool checkWallShortTtl,
                                 bool checkActiveMonoDeadline) {
     if (token.empty() || expectedUser.empty() || expectedDevice.empty() || expectedNonce.empty()) {
         return false;
@@ -1407,13 +1406,11 @@ static bool verifyTokenInternal(const std::string& token,
     if (rawTtlMs > 1800000LL) rawTtlMs = 1800000LL;
     int64_t sessionTtlWithGrace = rawTtlMs + 600000LL;
 
-    // If wall-clock is reasonably synced with server time, reject wall-stale short tokens when validating fresh/active refresh
-    if (checkWallShortTtl) {
-        int64_t clockSkewMs = nowWallMs - parsedIat;
-        if (clockSkewMs > -600000LL && clockSkewMs < 86400000LL && nowWallMs > (parsedSe + 600000LL)) {
-            SEC_DIAG_LOG(204, "Short session token expired (wall clock)");
-            return false;
-        }
+    // If wall-clock is reasonably synced with server time, also reject wall-stale short tokens
+    int64_t clockSkewMs = nowWallMs - parsedIat;
+    if (clockSkewMs > -600000LL && clockSkewMs < 86400000LL && nowWallMs > (parsedSe + 600000LL)) {
+        SEC_DIAG_LOG(204, "Short session token expired (wall clock)");
+        return false;
     }
 
     if (checkActiveMonoDeadline) {
@@ -1628,7 +1625,7 @@ bool verifyPathFeatureGate(JNIEnv* env) {
         nonce = g_ActiveNonce;
     }
     int64_t expMs = 0;
-    if (!verifyTokenInternal(tok, usr, dev, nonce, &expMs, nullptr, false, false)) {
+    if (!verifyTokenInternal(tok, usr, dev, nonce, &expMs, nullptr, true)) {
         triggerLockdown(false);
         return false;
     }
@@ -1657,7 +1654,8 @@ bool verifyPathToggle(JNIEnv* env, jobject ctx, int featNum) {
         triggerLockdown(false);
         return false;
     }
-    if (g_SessionMonoDeadlineMs.load(std::memory_order_acquire) <= 0) {
+    int64_t monoDeadline = g_SessionMonoDeadlineMs.load(std::memory_order_acquire);
+    if (monoDeadline <= 0 || monotonicMs() > monoDeadline) {
         triggerLockdown(false);
         return false;
     }
@@ -1688,7 +1686,7 @@ bool verifyPathToggle(JNIEnv* env, jobject ctx, int featNum) {
             dev = g_ActiveDeviceId;
             nonce = g_ActiveNonce;
         }
-        if (!verifyTokenInternal(tok, usr, dev, nonce, nullptr, nullptr, false, false)) {
+        if (!verifyTokenInternal(tok, usr, dev, nonce, nullptr, nullptr, true)) {
             triggerLockdown(false);
             return false;
         }
@@ -1735,7 +1733,7 @@ bool isReadyForHooks() {
         triggerLockdown(true);
         return false;
     }
-    if (!verifyTokenInternal(tok, usr, dev, nonce, nullptr, nullptr, false, false)) {
+    if (!verifyTokenInternal(tok, usr, dev, nonce, nullptr, nullptr, true)) {
         return false;
     }
     return true;
@@ -1777,7 +1775,7 @@ bool periodicReverify() {
         }
     }
 
-    if (tokActive && !verifyTokenInternal(tok, usr, dev, nonce, nullptr, nullptr, false, false)) {
+    if (tokActive && !verifyTokenInternal(tok, usr, dev, nonce, nullptr, nullptr, true)) {
         return false;
     }
     return true;
@@ -1845,7 +1843,7 @@ Java_com_android_support_SecurityNative_verifySessionToken(
     int64_t expiryMs = 0;
     int64_t sessionTtlMs = 0;
     if (!verifyTokenInternal(token, expectedUser, expectedDevice, expectedNonce,
-                             &expiryMs, &sessionTtlMs, true, false)) {
+                             &expiryMs, &sessionTtlMs, false)) {
         return JNI_FALSE;
     }
 
