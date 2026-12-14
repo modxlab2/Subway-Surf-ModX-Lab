@@ -425,4 +425,50 @@ Termux বা PC-তে রিপোর ফোল্ডারের ভেতর
              ব্যবহার করে নতুন বিল্ড নিন, ফোনের সময় ও নেটওয়ার্ক ঠিক রাখুন, এবং
              দরকার হলে ধাপ ৭ অনুযায়ী SPKI Pin ও `diag=true` + `adb logcat -s MXL` চেক করুন।
 
+--------------------------------------------------------------------------------
+১৩. Appwrite Keep-Alive / Anti-Pause (৭ দিনে প্রজেক্ট যেন Pause না হয়)
+--------------------------------------------------------------------------------
+Appwrite Cloud Free প্ল্যানে টানা ৭ দিন কোনো API/Function activity না থাকলে
+প্রজেক্ট স্বয়ংক্রিয়ভাবে Pause হয়ে যায় এবং অ্যাপে লগইনের সময় server error দেখায়।
+প্রজেক্ট সচল রাখতে দুটি স্তরের keep-alive সেটআপ যুক্ত করা হয়েছে:
+  - Layer 1 (`.github/workflows/appwrite-keepalive.yml`): প্রতি ৩ দিনে একবার
+    (`17 3 */3 * *` UTC) `verifyLogin`-এর lightweight `ping` ও guest `/locale`
+    কল করে (Firebase DB পড়ে না)।
+  - Layer 2 (`appwrite.json` + `functions/verifyLogin/main.js`): Appwrite-native
+    schedule (`0 3 */2 * *`) যা `x-appwrite-trigger: schedule` হেডার দেখে
+    circuit-breaker বা Firebase ছাড়াই সাথে সাথে `{ok:true, pong:true}` রিটার্ন করে।
+
+১৩.১) GitHub Repository Variables সেট করা (অবশ্যই Variables ট্যাবে, Secrets-এ নয়):
+  1. GitHub Repo -> Settings -> Secrets and variables -> Actions -> **Variables** ট্যাব।
+  2. "New repository variable" ক্লিক করে নিচের ৩টি ভ্যারিয়েবল যোগ করুন:
+       * `APPWRITE_ENDPOINT`    = `https://sgp.cloud.appwrite.io/v1`
+       * `APPWRITE_PROJECT_ID`  = `6b00580c000a55b46807`
+       * `APPWRITE_FUNCTION_ID` = `6b005c0f000b971d589f`
+
+১৩.২) Workflow ম্যানুয়ালি চালানো ও সর্বশেষ রান চেক করা:
+  - ম্যানুয়ালি চালাতে: GitHub Repo -> Actions -> বাম পাশে **"Appwrite Keep-Alive"**
+    -> **"Run workflow"** -> সবুজ **"Run workflow"** বাটনে ক্লিক করুন।
+  - সর্বশেষ রান দেখতে: Actions -> **"Appwrite Keep-Alive"** তালিকার উপরের রানে ক্লিক করে
+    সবুজ টিক চিহ্ন (`keepalive` ও `keep-schedule-alive`) এবং নিচের **Summary**
+    সেকশনে HTTP status code ও timestamp যাচাই করুন। (ফেল করলে GitHub ইমেইলে সতর্ক করবে।)
+  - Appwrite Function-এ নতুন `schedule` সক্রিয় করতে `functions/verifyLogin/main.js` ও
+    `appwrite.json` Appwrite Console-এ একবার Redeploy করুন (অথবা Console -> Functions
+    -> `verifyLogin` -> Settings -> Schedule-এ `0 3 */2 * *` বসিয়ে Save করুন)।
+  - নোট: GitHub-এ টানা ৬০ দিন কোনো commit/activity না থাকলে GitHub scheduled workflow
+    বন্ধ করে দেয়; দ্বিতীয় `keep-schedule-alive` জবটি (`actions: write`) workflow-কে
+    re-enable রাখে, তবে ৬০ দিনের বেশি repo নিষ্ক্রিয় হয়ে বন্ধ হলে Actions ট্যাব থেকে
+    একবার ম্যানুয়ালি "Enable workflow" / "Run workflow" চাপতে হতে পারে।
+
+১৩.৩) প্রজেক্ট আগেই Pause হয়ে থাকলে Restore করার নিয়ম (খুব জরুরি):
+  - **গুরুত্বপূর্ণ:** প্রজেক্ট আগে থেকেই Paused অবস্থায় থাকলে Keep-Alive workflow বা
+    schedule কাজ করবে না — আগে প্রজেক্টটি **একবার ম্যানুয়ালি Restore** করতে হবে।
+  - Restore করার ধাপ:
+    1. Appwrite থেকে আসা *"Project paused due to inactivity"* ইমেইলের
+       **"Restore project"** বাটনে ক্লিক করুন (অথবা https://cloud.appwrite.io
+       থেকে Appwrite Console-এ ঢুকে প্রজেক্ট `6b00580c000a55b46807` সিলেক্ট করে
+       **"Restore"** / **"Restore project"** বাটনে ক্লিক করুন)।
+    2. প্রজেক্ট পুরোপুরি Active/Ready হওয়া পর্যন্ত ১–২ মিনিট অপেক্ষা করুন।
+    3. এরপর GitHub Actions -> **"Appwrite Keep-Alive"** -> **"Run workflow"**
+       চালিয়ে নিশ্চিত করুন যে `verifyLogin` `2xx` ও `"pong":true` দিচ্ছে।
+
 ================================================================================

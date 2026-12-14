@@ -561,6 +561,7 @@ private int lastLoggedLoginDelta = Integer.MIN_VALUE;
 private View.OnLayoutChangeListener loginLayoutChangeListener = null;
 private android.view.ViewTreeObserver.OnGlobalLayoutListener loginGlobalLayoutListener = null;
 private LoginHelper activeLoginHelper = null;
+private Runnable loginDragResetter = null;
 private View sidebarDivider = null;
 private int effectivePosY = POS_Y;
 private static final long SESSION_REVERIFY_INTERVAL_MS = 10L * 60L * 1000L;
@@ -4886,8 +4887,15 @@ Preferences.init(context);
         }
     }
 
+    private void resetLoginTouchState() {
+        if (loginDragResetter != null) {
+            loginDragResetter.run();
+        }
+    }
+
     private void cancelAllDrags() {
         cancelPendingSidebarWindowDrag();
+        resetLoginTouchState();
         if (sidebarWinDragActive) {
             sidebarWinDragActive = false;
             if (menuFrame != null) menuFrame.setAlpha(1f);
@@ -5967,6 +5975,8 @@ private void detachLoginScrollListeners() {
     }
     loginLayoutChangeListener = null;
     loginGlobalLayoutListener = null;
+    resetLoginTouchState();
+    loginDragResetter = null;
 }
 
 private static boolean isSessionRevokedReason(String reason) {
@@ -6263,14 +6273,39 @@ private void showLoginScreen(final String forcedLogoutReason) {
     // আর login overflow scroll চালু থাকলে vertical drag scroll করে,
     // horizontal drag window move করে।
     // ================================================================
-    FrameLayout dragWrapper = new FrameLayout(Menu.this.getContext) {
+    abstract class LoginDragContainer extends FrameLayout {
+        LoginDragContainer(Context c) { super(c); }
+        abstract void resetTouchState();
+    }
+    final LoginDragContainer dragWrapper = new LoginDragContainer(Menu.this.getContext) {
         private float downX, downY;
         private int   startWindowX, startWindowY;
         private boolean dragging = false;
         private boolean touchInEditText = false;
+        private boolean touchInCheck = false;
+        private boolean childConsumedDown = false;
+        private int lastOrientation =
+                Menu.this.getContext.getResources().getConfiguration().orientation;
         private final Rect hitRect = new Rect();
         private final int slop =
                 ViewConfiguration.get(Menu.this.getContext).getScaledTouchSlop();
+
+        @Override
+        void resetTouchState() {
+            boolean wasDragging = dragging;
+            touchInEditText = false;
+            touchInCheck = false;
+            childConsumedDown = false;
+            dragging = false;
+            if (wasDragging) {
+                loginHelper.setMenuWindowDragging(false);
+            }
+            if (menuFrame != null
+                    && menuFrame.getVisibility() == View.VISIBLE
+                    && !isViewCollapsed()) {
+                menuFrame.setAlpha(1f);
+            }
+        }
 
         private boolean isPointInChildEditText(View v, float x, float y) {
             if (v == null || v.getVisibility() != View.VISIBLE) return false;
@@ -6291,33 +6326,76 @@ private void showLoginScreen(final String forcedLogoutReason) {
         }
 
         @Override
+        public void onWindowFocusChanged(boolean hasWindowFocus) {
+            super.onWindowFocusChanged(hasWindowFocus);
+            resetTouchState();
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            resetTouchState();
+            super.onDetachedFromWindow();
+        }
+
+        @Override
+        protected void onConfigurationChanged(Configuration newConfig) {
+            super.onConfigurationChanged(newConfig);
+            resetTouchState();
+            if (newConfig != null && newConfig.orientation != lastOrientation) {
+                lastOrientation = newConfig.orientation;
+                loginHelper.resetPasswordVisibility();
+            }
+        }
+
+        @Override
         public boolean dispatchTouchEvent(MotionEvent ev) {
             int action = ev.getActionMasked();
             if (action == MotionEvent.ACTION_DOWN) {
+                dragging = false;
                 touchInEditText = isPointInChildEditText(this, ev.getX(), ev.getY());
-                if (touchInEditText) {
-                    dragging = false;
-                    if (loginOverflowActive && getParent() != null) {
-                        getParent().requestDisallowInterceptTouchEvent(true);
-                    }
-                    return super.dispatchTouchEvent(ev);
-                }
+                touchInCheck = !touchInEditText
+                        && (loginHelper.isTouchOnShowCheck(ev.getRawX(), ev.getRawY())
+                            || loginHelper.isTouchOnRememberCheck(ev.getRawX(), ev.getRawY()));
                 downX = ev.getRawX();
                 downY = ev.getRawY();
                 if (vmParams != null) {
                     startWindowX = vmParams.x;
                     startWindowY = vmParams.y;
                 }
-                dragging = false;
-                // Let children see DOWN first (so Button/CheckBox work)
-                super.dispatchTouchEvent(ev);
-                // ALWAYS claim DOWN on non-EditText areas -> guarantees MOVE/UP
-                return true;
+                if (touchInEditText) {
+                    if (loginOverflowActive && getParent() != null) {
+                        getParent().requestDisallowInterceptTouchEvent(true);
+                    }
+                    childConsumedDown = super.dispatchTouchEvent(ev);
+                    return childConsumedDown;
+                }
+                if (touchInCheck) {
+                    childConsumedDown = super.dispatchTouchEvent(ev);
+                    return childConsumedDown;
+                }
+                // Let children see DOWN first; claim non-child background only when draggable
+                childConsumedDown = super.dispatchTouchEvent(ev);
+                return childConsumedDown || (vmParams != null);
             }
 
             if (touchInEditText) {
                 if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
                     touchInEditText = false;
+                    touchInCheck = false;
+                    childConsumedDown = false;
+                    dragging = false;
+                    if (menuFrame != null) menuFrame.setAlpha(1f);
+                }
+                return super.dispatchTouchEvent(ev);
+            }
+
+            if (touchInCheck) {
+                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                    touchInEditText = false;
+                    touchInCheck = false;
+                    childConsumedDown = false;
+                    dragging = false;
+                    if (menuFrame != null) menuFrame.setAlpha(1f);
                 }
                 return super.dispatchTouchEvent(ev);
             }
@@ -6353,29 +6431,44 @@ private void showLoginScreen(final String forcedLogoutReason) {
                         }
                         return true;
                     }
-                    // Not dragging yet -> pass MOVE to children
-                    super.dispatchTouchEvent(ev);
-                    return true;
+                    boolean moveHandled = super.dispatchTouchEvent(ev);
+                    return moveHandled || childConsumedDown || (vmParams != null);
                 }
 
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL: {
-                    menuFrame.setAlpha(1f);
                     boolean wasDragging = dragging;
+                    boolean wasChildConsumed = childConsumedDown;
+                    touchInEditText = false;
+                    touchInCheck = false;
+                    childConsumedDown = false;
                     dragging = false;
+                    if (menuFrame != null) {
+                        menuFrame.setAlpha(1f);
+                    }
+                    boolean upHandled = false;
                     if (!wasDragging || action == MotionEvent.ACTION_CANCEL) {
-                        super.dispatchTouchEvent(ev);
+                        upHandled = super.dispatchTouchEvent(ev);
                     }
                     if (wasDragging) {
                         loginHelper.setMenuWindowDragging(false);
-                    } else if (action == MotionEvent.ACTION_UP
-                            && !loginHelper.isTouchOnShowCheck(ev.getRawX(), ev.getRawY())) {
+                        return true;
+                    }
+                    if (action == MotionEvent.ACTION_UP
+                            && !loginHelper.isTouchOnShowCheck(ev.getRawX(), ev.getRawY())
+                            && !loginHelper.isTouchOnRememberCheck(ev.getRawX(), ev.getRawY())) {
                         loginHelper.dismissTextActionMode();
                     }
-                    return true;
+                    return upHandled || wasChildConsumed || (vmParams != null);
                 }
             }
             return super.dispatchTouchEvent(ev);
+        }
+    };
+    loginDragResetter = new Runnable() {
+        @Override
+        public void run() {
+            dragWrapper.resetTouchState();
         }
     };
 
@@ -6466,8 +6559,14 @@ private void showLoginScreen(final String forcedLogoutReason) {
                                 new Rect(0, 0, focused.getWidth(), focused.getHeight()), false);
                     }
                 }
-                if ((kbChanged || screenChanged) && activeLoginHelper != null) {
-                    activeLoginHelper.repositionTextActionMode();
+                if (kbChanged || screenChanged) {
+                    resetLoginTouchState();
+                    if (screenChanged && activeLoginHelper != null) {
+                        activeLoginHelper.resetPasswordVisibility();
+                    }
+                    if (activeLoginHelper != null) {
+                        activeLoginHelper.repositionTextActionMode();
+                    }
                 }
             }
         }
@@ -6703,6 +6802,7 @@ private void setWindowFocusable(boolean focusable) {
             mMenuToastHideRunnable = null;
         }
         cancelAllDrags();
+        loginDragResetter = null;
         dismissUndoSnackbar(true);
         if (focusAnimator != null) {
             focusAnimator.cancel();

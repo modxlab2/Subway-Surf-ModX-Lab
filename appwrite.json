@@ -11,7 +11,8 @@
       "runtime": "node-18.0",
       "path": "functions/verifyLogin",
       "entrypoint": "main.js",
-      "commands": "npm install"
+      "commands": "npm install",
+      "schedule": "0 3 */2 * *"
     }
   ]
 }

@@ -695,6 +695,16 @@ module.exports = async ({ req, res, error }) => {
   const tStart = Date.now();
   let wantDiag = false;
   try {
+    const headers = (req && req.headers) || {};
+    const awTrigger = String(
+      headers['x-appwrite-trigger'] || headers['X-Appwrite-Trigger'] || ''
+    )
+      .trim()
+      .toLowerCase();
+    if (awTrigger === 'schedule') {
+      return res.json({ ok: true, pong: true }, 200);
+    }
+
     let body = {};
     if (req.bodyJson && typeof req.bodyJson === 'object') {
       body = req.bodyJson;

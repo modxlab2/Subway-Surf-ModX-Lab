@@ -1,0 +1,174 @@
+name: Appwrite Keep-Alive
+
+on:
+  schedule:
+    # Every 3 days at 03:17 UTC (off-peak, odd minute) to stay well within Appwrite's 7-day pause window
+    - cron: '17 3 */3 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  keepalive:
+    name: Ping Appwrite Project & verifyLogin
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+
+    env:
+      APPWRITE_ENDPOINT: ${{ vars.APPWRITE_ENDPOINT }}
+      APPWRITE_PROJECT_ID: ${{ vars.APPWRITE_PROJECT_ID }}
+      APPWRITE_FUNCTION_ID: ${{ vars.APPWRITE_FUNCTION_ID }}
+
+    steps:
+      - name: Validate required repository variables
+        run: |
+          set -euo pipefail
+          missing=()
+          [ -z "${APPWRITE_ENDPOINT}" ] && missing+=("APPWRITE_ENDPOINT")
+          [ -z "${APPWRITE_PROJECT_ID}" ] && missing+=("APPWRITE_PROJECT_ID")
+          [ -z "${APPWRITE_FUNCTION_ID}" ] && missing+=("APPWRITE_FUNCTION_ID")
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Missing required GitHub repository variable(s) under Settings -> Secrets and variables -> Actions -> Variables: ${missing[*]}"
+            exit 1
+          fi
+
+      - name: Ping verifyLogin function
+        id: ping_func
+        run: |
+          set -euo pipefail
+          ENDPOINT="${APPWRITE_ENDPOINT%/}"
+          EXEC_URL="${ENDPOINT}/functions/${APPWRITE_FUNCTION_ID}/executions"
+          PAYLOAD='{"body":"{\"action\":\"ping\"}","async":false}'
+          RESP_FILE="$(mktemp)"
+          COOKIE_JAR="$(mktemp)"
+          AUTH_MODE="anonymous-guest"
+          HTTP_CODE="000"
+
+          cleanup() {
+            if [ "${AUTH_MODE}" = "anonymous-session" ] && [ -s "${COOKIE_JAR}" ]; then
+              curl -sS --max-time 15 \
+                -b "${COOKIE_JAR}" \
+                -X DELETE "${ENDPOINT}/account/sessions/current" \
+                -H "X-Appwrite-Project: ${APPWRITE_PROJECT_ID}" >/dev/null 2>&1 || true
+            fi
+            rm -f "${RESP_FILE}" "${COOKIE_JAR}"
+          }
+          trap cleanup EXIT
+
+          # First probe direct guest execution; if execute=["users"] blocks unauthenticated callers (401/403),
+          # fall back to a short-lived Appwrite anonymous session (matching the Android app) without weakening permissions.
+          PROBE_CODE="$(curl -sS --max-time 30 -o "${RESP_FILE}" -w '%{http_code}' \
+            -X POST "${EXEC_URL}" \
+            -H "X-Appwrite-Project: ${APPWRITE_PROJECT_ID}" \
+            -H "Content-Type: application/json" \
+            -d "${PAYLOAD}")" || PROBE_CODE="000"
+
+          if [ "${PROBE_CODE}" = "401" ] || [ "${PROBE_CODE}" = "403" ]; then
+            AUTH_MODE="anonymous-session"
+            SESS_CODE="$(curl -sS --fail --retry 5 --retry-delay 10 --retry-all-errors --max-time 30 \
+              -c "${COOKIE_JAR}" -o /dev/null -w '%{http_code}' \
+              -X POST "${ENDPOINT}/account/sessions/anonymous" \
+              -H "X-Appwrite-Project: ${APPWRITE_PROJECT_ID}" \
+              -H "Content-Type: application/json" \
+              -d '{}')" || {
+              echo "::error::Failed to create anonymous Appwrite session (HTTP ${SESS_CODE:-unknown}). If the project was paused after 7 days of inactivity, restore it manually in the Appwrite Console."
+              exit 1
+            }
+
+            HTTP_CODE="$(curl -sS --fail --retry 5 --retry-delay 10 --retry-all-errors --max-time 30 \
+              -b "${COOKIE_JAR}" -o "${RESP_FILE}" -w '%{http_code}' \
+              -X POST "${EXEC_URL}" \
+              -H "X-Appwrite-Project: ${APPWRITE_PROJECT_ID}" \
+              -H "Content-Type: application/json" \
+              -d "${PAYLOAD}")" || {
+              echo "::error::Appwrite verifyLogin ping failed after retries (last HTTP status: ${HTTP_CODE})."
+              exit 1
+            }
+          else
+            HTTP_CODE="$(curl -sS --fail --retry 5 --retry-delay 10 --retry-all-errors --max-time 30 \
+              -o "${RESP_FILE}" -w '%{http_code}' \
+              -X POST "${EXEC_URL}" \
+              -H "X-Appwrite-Project: ${APPWRITE_PROJECT_ID}" \
+              -H "Content-Type: application/json" \
+              -d "${PAYLOAD}")" || {
+              echo "::error::Appwrite verifyLogin ping failed after retries (last HTTP status: ${HTTP_CODE})."
+              exit 1
+            }
+          fi
+
+          if [[ ! "${HTTP_CODE}" =~ ^2[0-9][0-9]$ ]]; then
+            echo "::error::Expected HTTP 2xx from verifyLogin execution, got ${HTTP_CODE}"
+            exit 1
+          fi
+
+          if ! jq -e '((try (.responseBody | fromjson) catch .) // .) | (.ok == true and .pong == true)' "${RESP_FILE}" >/dev/null 2>&1; then
+            echo "::error::verifyLogin response did not contain ok:true and pong:true"
+            exit 1
+          fi
+
+          EXEC_STATUS="$(jq -r '.responseStatusCode // 200' "${RESP_FILE}" 2>/dev/null || echo "200")"
+          NOW_UTC="$(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+          echo "http_code=${HTTP_CODE}" >> "${GITHUB_OUTPUT}"
+          echo "exec_status=${EXEC_STATUS}" >> "${GITHUB_OUTPUT}"
+          echo "auth_mode=${AUTH_MODE}" >> "${GITHUB_OUTPUT}"
+          echo "checked_at=${NOW_UTC}" >> "${GITHUB_OUTPUT}"
+
+      - name: Project guest & health check
+        id: guest_health
+        if: always() && vars.APPWRITE_ENDPOINT != '' && vars.APPWRITE_PROJECT_ID != ''
+        run: |
+          set -euo pipefail
+          ENDPOINT="${APPWRITE_ENDPOINT%/}"
+
+          # 1) Plain GET /health (on Appwrite Cloud this requires an API key with health.read and normally returns 401 for guests)
+          HEALTH_CODE="$(curl -sS --max-time 30 -o /dev/null -w '%{http_code}' \
+            -H "X-Appwrite-Project: ${APPWRITE_PROJECT_ID}" \
+            "${ENDPOINT}/health")" || HEALTH_CODE="000"
+
+          # 2) Read-only guest-allowed project request (GET /locale counts as project-scoped API activity without DB load)
+          LOCALE_CODE="$(curl -sS --fail --retry 5 --retry-delay 10 --retry-all-errors --max-time 30 \
+            -o /dev/null -w '%{http_code}' \
+            -H "X-Appwrite-Project: ${APPWRITE_PROJECT_ID}" \
+            "${ENDPOINT}/locale")" || {
+            echo "::error::Guest read-only call GET ${ENDPOINT}/locale failed (HTTP ${LOCALE_CODE:-000})."
+            exit 1
+          }
+
+          echo "health_code=${HEALTH_CODE}" >> "${GITHUB_OUTPUT}"
+          echo "locale_code=${LOCALE_CODE}" >> "${GITHUB_OUTPUT}"
+
+      - name: Write workflow summary
+        if: always()
+        run: |
+          {
+            echo "## Appwrite Keep-Alive Summary"
+            echo ""
+            echo "- **Timestamp:** \`${{ steps.ping_func.outputs.checked_at || 'failed before completion' }}\`"
+            echo "- **verifyLogin Ping HTTP Status:** \`${{ steps.ping_func.outputs.http_code || 'failed' }}\` (inner status: \`${{ steps.ping_func.outputs.exec_status || 'n/a' }}\`, auth: \`${{ steps.ping_func.outputs.auth_mode || 'n/a' }}\`)"
+            echo "- **Guest Read-Only (\`/locale\`) HTTP Status:** \`${{ steps.guest_health.outputs.locale_code || 'n/a' }}\`"
+            echo "- **Project \`/health\` HTTP Status:** \`${{ steps.guest_health.outputs.health_code || 'n/a' }}\` (401 is expected on Cloud without an API key)"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+  keep-schedule-alive:
+    name: Keep GitHub schedule enabled
+    needs: keepalive
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+
+    steps:
+      # Trade-off: requires `actions: write` on GITHUB_TOKEN in this isolated job and only runs
+      # while the workflow itself fires. GitHub still pauses schedules after 60 days without repo
+      # commits/activity, so if disabled after 60 days, re-run manually once via workflow_dispatch.
+      - name: Re-enable scheduled workflow via GitHub API
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --method PUT \
+            "/repos/${{ github.repository }}/actions/workflows/appwrite-keepalive.yml/enable"

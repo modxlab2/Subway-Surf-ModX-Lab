@@ -32,6 +32,7 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.text.InputType;
 import android.text.TextUtils;
+import android.text.method.HideReturnsTransformationMethod;
 import android.text.method.PasswordTransformationMethod;
 import android.util.DisplayMetrics;
 import android.util.Log;
@@ -162,8 +163,31 @@ public class LoginHelper {
     }
 
     public void onHostVisibilityChanged(boolean visible) {
+        if (!visible) {
+            resetPasswordVisibility();
+        }
         if (actionModeHost != null) {
             actionModeHost.onVisibilityChanged(visible);
+        }
+    }
+
+    public void resetPasswordVisibility() {
+        if (showCb != null && showCb.isChecked()) {
+            showCb.setChecked(false);
+        }
+        if (editPass != null
+                && !(editPass.getTransformationMethod() instanceof PasswordTransformationMethod)) {
+            int selStart = editPass.getSelectionStart();
+            int selEnd = editPass.getSelectionEnd();
+            editPass.setTransformationMethod(PasswordTransformationMethod.getInstance());
+            editPass.setTypeface(tfRegular);
+            int len = editPass.getText() != null ? editPass.getText().length() : 0;
+            if (selStart >= 0 && selEnd >= 0) {
+                editPass.setSelection(Math.min(selStart, len), Math.min(selEnd, len));
+            }
+            if (editPass.hasFocus() && actionModeHost != null) {
+                actionModeHost.invalidateMenuIfOwner(editPass);
+            }
         }
     }
 
@@ -183,12 +207,20 @@ public class LoginHelper {
         }
     }
 
-    public boolean isTouchOnShowCheck(float rawX, float rawY) {
-        if (showCb == null || !showCb.isShown()) return false;
+    private boolean isTouchOnView(View v, float rawX, float rawY) {
+        if (v == null || !v.isShown()) return false;
         int[] loc = new int[2];
-        showCb.getLocationOnScreen(loc);
-        return rawX >= loc[0] && rawX <= loc[0] + showCb.getWidth()
-                && rawY >= loc[1] && rawY <= loc[1] + showCb.getHeight();
+        v.getLocationOnScreen(loc);
+        return rawX >= loc[0] && rawX <= loc[0] + v.getWidth()
+                && rawY >= loc[1] && rawY <= loc[1] + v.getHeight();
+    }
+
+    public boolean isTouchOnShowCheck(float rawX, float rawY) {
+        return isTouchOnView(showCb, rawX, rawY);
+    }
+
+    public boolean isTouchOnRememberCheck(float rawX, float rawY) {
+        return isTouchOnView(rememberCb, rawX, rawY);
     }
 
     public void setOnContentMetricsChanged(Runnable listener) {
@@ -369,30 +401,22 @@ public class LoginHelper {
         rememberCb.setLayoutParams(new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f));
 
         showCb = new CustomCheck("Show", false);
+        showCb.setHorizontalPaddingDp(12, 0);
         showCb.setListener(new CheckListener() {
             @Override
             public void onChanged(boolean checked) {
+                if (editPass == null) return;
                 int selStart = editPass.getSelectionStart();
                 int selEnd = editPass.getSelectionEnd();
-                if (checked) {
-                    editPass.setInputType(InputType.TYPE_CLASS_TEXT
-                            | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
-                            | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-                    editPass.setTransformationMethod(
-                            android.text.method.HideReturnsTransformationMethod.getInstance());
-                } else {
-                    editPass.setInputType(InputType.TYPE_CLASS_TEXT
-                            | InputType.TYPE_TEXT_VARIATION_PASSWORD
-                            | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-                    editPass.setTransformationMethod(PasswordTransformationMethod.getInstance());
-                }
+                editPass.setTransformationMethod(checked
+                        ? HideReturnsTransformationMethod.getInstance()
+                        : PasswordTransformationMethod.getInstance());
                 editPass.setTypeface(tfRegular);
-                editPass.setSingleLine(true);
                 int len = editPass.getText() != null ? editPass.getText().length() : 0;
-                if (selStart >= 0 && selEnd >= 0 && selStart <= len && selEnd <= len) {
-                    editPass.setSelection(selStart, selEnd);
+                if (selStart >= 0 && selEnd >= 0) {
+                    editPass.setSelection(Math.min(selStart, len), Math.min(selEnd, len));
                 }
-                if (actionModeHost != null) {
+                if (editPass.hasFocus() && actionModeHost != null) {
                     actionModeHost.invalidateMenuIfOwner(editPass);
                 }
             }
@@ -1469,7 +1493,35 @@ public class LoginHelper {
                 || "bad_input".equals(reason);
     }
 
+    private static boolean isWakeupRetryableReason(String reason) {
+        if (reason == null || reason.isEmpty()) return false;
+        if ("network".equals(reason)
+                || "connect_error".equals(reason)
+                || "timeout".equals(reason)
+                || "server_error".equals(reason)
+                || "project_paused".equals(reason)
+                || "empty_body".equals(reason)
+                || "empty_func_body".equals(reason)
+                || "http_403".equals(reason)) {
+            return true;
+        }
+        return reason.startsWith("http_5") && reason.length() >= 7;
+    }
+
+    private static boolean isServerWakeupStatusReason(String reason) {
+        if (reason == null || reason.isEmpty()) return false;
+        if ("server_error".equals(reason)
+                || "project_paused".equals(reason)
+                || "empty_body".equals(reason)
+                || "empty_func_body".equals(reason)
+                || "http_403".equals(reason)) {
+            return true;
+        }
+        return reason.startsWith("http_5") && reason.length() >= 7;
+    }
+
     private void applyLoginFailureStatus(String reason, int retryAfterSec, boolean forSavedSession) {
+        resetPasswordVisibility();
         int iconPx = sdp(15);
         if ("expired".equals(reason)) {
             setStatus("Key expired", COLOR_DANGER, ModxIcons.lock(COLOR_DANGER, iconPx));
@@ -1507,20 +1559,22 @@ public class LoginHelper {
             setStatus("SSL handshake error", COLOR_DANGER, ModxIcons.alertCircle(COLOR_DANGER, iconPx));
         } else if ("native_config".equals(reason)) {
             setStatus("Native config error", COLOR_DANGER, ModxIcons.alertCircle(COLOR_DANGER, iconPx));
+        } else if (isServerWakeupStatusReason(reason)) {
+            setStatus("Server is waking up, try again in a minute",
+                    COLOR_WARN, ModxIcons.alertCircle(COLOR_WARN, iconPx));
         } else if (forSavedSession) {
             setStatus("No internet. Connect to the internet to use your saved login.",
                     COLOR_WARN, ModxIcons.wifiOff(COLOR_WARN, iconPx));
         } else if ("no_internet".equals(reason)) {
             setStatus("No internet / DNS blocked", COLOR_WARN, ModxIcons.wifiOff(COLOR_WARN, iconPx));
-        } else if ("connect_error".equals(reason)) {
-            setStatus("Server unreachable", COLOR_WARN, ModxIcons.wifiOff(COLOR_WARN, iconPx));
-        } else if ("timeout".equals(reason)) {
-            setStatus("Connection timed out", COLOR_WARN, ModxIcons.wifiOff(COLOR_WARN, iconPx));
+        } else if ("connect_error".equals(reason)
+                || "timeout".equals(reason)
+                || "network".equals(reason)) {
+            setStatus("Server is waking up, try again in a minute",
+                    COLOR_WARN, ModxIcons.wifiOff(COLOR_WARN, iconPx));
         } else if (reason != null && reason.startsWith("http_")) {
             setStatus("Server error (" + reason.toUpperCase() + ")",
                     COLOR_DANGER, ModxIcons.alertCircle(COLOR_DANGER, iconPx));
-        } else if ("network".equals(reason)) {
-            setStatus("Connection failed", COLOR_WARN, ModxIcons.wifiOff(COLOR_WARN, iconPx));
         } else {
             setStatus("Login failed (" + reason + ")", COLOR_DANGER, ModxIcons.alertCircle(COLOR_DANGER, iconPx));
         }
@@ -1811,25 +1865,64 @@ public class LoginHelper {
                 updPrefetch.setDaemon(true);
                 updPrefetch.start();
 
-                final String sentNonce = ModFirebase.generateNonce();
-                final JSONObject r = ModFirebase.login(ctx, inputUser, inputPass, deviceId, sentNonce);
+                String sentNonce = "";
+                for (int attempt = 0; attempt < 2; attempt++) {
+                    if (destroyed) {
+                        loginInProgress = false;
+                        return;
+                    }
+                    if (attempt > 0) {
+                        mainHandler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (destroyed) return;
+                                setStatus("Server is waking up, retrying...",
+                                        COLOR_WARN, ModxIcons.loader(COLOR_WARN, sdp(15)));
+                            }
+                        });
+                        try {
+                            Thread.sleep(3000L);
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
+                        if (destroyed) {
+                            loginInProgress = false;
+                            return;
+                        }
+                    }
 
-                if (r != null) {
-                    ok = r.optBoolean("ok", false);
-                    reason = r.optString("reason", "unknown");
-                    token = r.optString("token", "");
-                    userOut = r.optString("user", "");
-                    respNonce = r.optString("nonce", "");
-                    retryAfterSec = r.optInt("retryAfterSec", 0);
-                }
+                    ok = false;
+                    reason = "network";
+                    token = "";
+                    userOut = "";
+                    respNonce = "";
+                    retryAfterSec = 0;
 
-                if (ok) {
-                    if (TextUtils.isEmpty(token)
-                            || TextUtils.isEmpty(userOut)
-                            || !sentNonce.equals(respNonce)
-                            || !SecurityNative.verifySessionToken(token, userOut, deviceId, sentNonce)) {
-                        ok = false;
-                        reason = "session_invalid";
+                    sentNonce = ModFirebase.generateNonce();
+                    final JSONObject r = ModFirebase.login(ctx, inputUser, inputPass, deviceId, sentNonce);
+
+                    if (r != null) {
+                        ok = r.optBoolean("ok", false);
+                        reason = r.optString("reason", "unknown");
+                        token = r.optString("token", "");
+                        userOut = r.optString("user", "");
+                        respNonce = r.optString("nonce", "");
+                        retryAfterSec = r.optInt("retryAfterSec", 0);
+                    }
+
+                    if (ok) {
+                        if (TextUtils.isEmpty(token)
+                                || TextUtils.isEmpty(userOut)
+                                || !sentNonce.equals(respNonce)
+                                || !SecurityNative.verifySessionToken(token, userOut, deviceId, sentNonce)) {
+                            ok = false;
+                            reason = "session_invalid";
+                        }
+                    }
+
+                    if (ok || attempt > 0 || !isWakeupRetryableReason(reason)) {
+                        break;
                     }
                 }
 
@@ -1863,6 +1956,7 @@ public class LoginHelper {
 
                 final String fToken = token;
                 final String fUser = userOut;
+                final String fSentNonce = sentNonce;
                 mainHandler.post(new Runnable() {
                     @Override
                     public void run() {
@@ -1871,7 +1965,7 @@ public class LoginHelper {
                         setLoginButtonLoading(false);
                         setStatus("Welcome back!", COLOR_SUCCESS, ModxIcons.checkCircle(COLOR_SUCCESS, sdp(15)));
                         Toast.makeText(ctx, "Login Success", Toast.LENGTH_SHORT).show();
-                        checkUpdateAfterLogin(fToken, fUser, deviceId, sentNonce);
+                        checkUpdateAfterLogin(fToken, fUser, deviceId, fSentNonce);
                     }
                 });
             }
@@ -2242,14 +2336,19 @@ public class LoginHelper {
         private final TextView labelView;
         private boolean checked;
         private CheckListener listener;
+        private int padLeftDp = 0;
+        private int padRightDp = 0;
 
         CustomCheck(String label, boolean initial) {
             super(ctx);
             this.checked = initial;
             setOrientation(LinearLayout.HORIZONTAL);
             setGravity(Gravity.CENTER_VERTICAL);
-            setMinimumHeight(dp(32));
-            setPadding(0, dp(3), 0, dp(3));
+            setClickable(true);
+            setFocusable(false);
+            setFocusableInTouchMode(false);
+            setMinimumHeight(dp(40));
+            setPadding(dp(padLeftDp), dp(8), dp(padRightDp), dp(8));
 
             box = new FrameLayout(ctx);
             LinearLayout.LayoutParams boxLp = new LinearLayout.LayoutParams(dp(17), dp(17));
@@ -2290,9 +2389,16 @@ public class LoginHelper {
             });
         }
 
+        void setHorizontalPaddingDp(int leftDp, int rightDp) {
+            this.padLeftDp = Math.max(0, leftDp);
+            this.padRightDp = Math.max(0, rightDp);
+            applyScale(uiScale);
+        }
+
         void applyScale(float s) {
-            setMinimumHeight(dp(32f * s));
-            setPadding(0, dp(3f * s), 0, dp(3f * s));
+            setMinimumHeight(Math.max(dp(40), dp(40f * s)));
+            int vPad = Math.max(dp(8), dp(8f * s));
+            setPadding(dp(padLeftDp * s), vPad, dp(padRightDp * s), vPad);
             if (box.getLayoutParams() instanceof LinearLayout.LayoutParams) {
                 LinearLayout.LayoutParams bLp = (LinearLayout.LayoutParams) box.getLayoutParams();
                 int bsz = dp(17f * s);
