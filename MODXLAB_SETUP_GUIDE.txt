@@ -434,8 +434,10 @@ Appwrite Cloud Free প্ল্যানে টানা ৭ দিন কো�
   - Layer 1 (`.github/workflows/appwrite-keepalive.yml`): প্রতি ৩ দিনে একবার
     (`17 3 */3 * *` UTC) `verifyLogin`-এর lightweight `ping` ও guest `/locale`
     কল করে (Firebase DB পড়ে না)।
-  - Layer 2 (`appwrite.json` + `functions/verifyLogin/main.js`): Appwrite-native
-    schedule (`0 3 */2 * *`) যা `x-appwrite-trigger: schedule` হেডার দেখে
+  - Layer 2 (`functions/verifyLogin/main.js` + Appwrite Console Interval):
+    Free প্ল্যানে কাস্টম `Cron` লক থাকে, তাই Console -> `verifyLogin` ->
+    Settings -> Schedule-এ `Schedule type = Interval` দিয়ে `Daily` (বা `Hourly`)
+    সেট করবেন। `main.js` `x-appwrite-trigger: schedule` হেডার দেখে
     circuit-breaker বা Firebase ছাড়াই সাথে সাথে `{ok:true, pong:true}` রিটার্ন করে।
 
 ১৩.১) GitHub Repository Variables সেট করা (অবশ্যই Variables ট্যাবে, Secrets-এ নয়):
@@ -451,9 +453,10 @@ Appwrite Cloud Free প্ল্যানে টানা ৭ দিন কো�
   - সর্বশেষ রান দেখতে: Actions -> **"Appwrite Keep-Alive"** তালিকার উপরের রানে ক্লিক করে
     সবুজ টিক চিহ্ন (`keepalive` ও `keep-schedule-alive`) এবং নিচের **Summary**
     সেকশনে HTTP status code ও timestamp যাচাই করুন। (ফেল করলে GitHub ইমেইলে সতর্ক করবে।)
-  - Appwrite Function-এ নতুন `schedule` সক্রিয় করতে `functions/verifyLogin/main.js` ও
-    `appwrite.json` Appwrite Console-এ একবার Redeploy করুন (অথবা Console -> Functions
-    -> `verifyLogin` -> Settings -> Schedule-এ `0 3 */2 * *` বসিয়ে Save করুন)।
+  - Appwrite Function-এ `Interval` schedule সক্রিয় করতে `functions/verifyLogin/verifyLogin.tar.gz`
+    দিয়ে Manual Deployment করে Activate করুন এবং Console -> Functions -> `verifyLogin` ->
+    Settings -> Schedule-এ `Schedule type = Interval`, `Interval = Daily` (না থাকলে `Hourly`)
+    সিলেক্ট করে **Update** করুন। (কাস্টম `Cron` শুধু পেইড প্ল্যানে কাজ করে, তাই `Interval` ব্যবহার করবেন।)
   - নোট: GitHub-এ টানা ৬০ দিন কোনো commit/activity না থাকলে GitHub scheduled workflow
     বন্ধ করে দেয়; দ্বিতীয় `keep-schedule-alive` জবটি (`actions: write`) workflow-কে
     re-enable রাখে, তবে ৬০ দিনের বেশি repo নিষ্ক্রিয় হয়ে বন্ধ হলে Actions ট্যাব থেকে
