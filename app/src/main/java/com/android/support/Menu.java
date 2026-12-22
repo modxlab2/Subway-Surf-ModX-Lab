@@ -376,6 +376,7 @@ public class Menu {
             case 134: case 135: case 136: case 137: case 138: case 140:
             case 141: case 142: case 143: case 144: case 145: case 150:
             case 151: case 152: case 153: case 154: case 160: case 161:
+            case 162:
                 return true;
             default:
                 return false;
@@ -575,6 +576,9 @@ private Runnable sessionReverifyRunnable = null;
 private int lastRootScreenW = -1;
 private int lastRootScreenH = -1;
 private android.view.ViewTreeObserver.OnGlobalLayoutListener rootGlobalLayoutListener = null;
+private volatile boolean hostInBackground = false;
+private boolean iconHiddenByUser = false;
+private long lastSessionVerifyElapsedMs = 0L;
     
     native void Init(Context context, TextView title, TextView subTitle);
     native String Icon();
@@ -626,8 +630,7 @@ Preferences.init(context);
         rootFrame = new FrameLayout(context);
         mRootContainer = new RelativeLayout(context);
         mCollapsed = new RelativeLayout(context);
-        mCollapsed.setVisibility(View.VISIBLE);
-        mCollapsed.setAlpha(ICON_ALPHA);
+        iconHiddenByUser = Preferences.isSavedIconHidden(context);
 
         int orientation = (screenW() > screenH())
                 ? Configuration.ORIENTATION_LANDSCAPE
@@ -638,12 +641,37 @@ Preferences.init(context);
             effectivePosY = 10;
         }
 
-        int initW = Math.min(dp(MENU_WIDTH), Math.max(dp(MIN_MENU_WIDTH_DP), screenW() - dp(10)));
-        int initH = Math.min(dp(MENU_HEIGHT), Math.max(dp(MIN_MENU_HEIGHT_DP), screenH() - effectivePosY - dp(8)));
+        int minW = dp(MIN_MENU_WIDTH_DP);
+        int minH = dp(MIN_MENU_HEIGHT_DP);
+        int maxW = Math.max(minW, screenW() - dp(4));
+        int maxH = Math.max(minH, screenH() - dp(4));
+        int defaultW = Math.min(dp(MENU_WIDTH), Math.max(minW, screenW() - dp(10)));
+        int defaultH = Math.min(dp(MENU_HEIGHT), Math.max(minH, screenH() - effectivePosY - dp(8)));
+        boolean savedUserResized = Preferences.isSavedMenuUserResized(context);
+        loginUserResized = savedUserResized;
+        int initW = savedUserResized
+                ? Math.max(minW, Math.min(Preferences.getSavedMenuWidth(context, defaultW), maxW))
+                : defaultW;
+        int initH = savedUserResized
+                ? Math.max(minH, Math.min(Preferences.getSavedMenuHeight(context, defaultH), maxH))
+                : defaultH;
 
         // ---------------- Frame: crisp card border (ModX Lab #131312 + #31302E) ----------------
         menuFrame = new FrameLayout(context);
-        menuFrame.setVisibility(View.GONE);
+        boolean startExpanded = Preferences.hasSavedMenuExpanded(context)
+                && Preferences.isSavedMenuExpanded(context);
+        if (startExpanded) {
+            mCollapsed.setVisibility(View.GONE);
+            mCollapsed.setAlpha(ICON_ALPHA);
+            menuFrame.setVisibility(View.VISIBLE);
+            menuFrame.setAlpha(1f);
+            menuFrame.setScaleX(1f);
+            menuFrame.setScaleY(1f);
+        } else {
+            mCollapsed.setVisibility(View.VISIBLE);
+            mCollapsed.setAlpha(iconHiddenByUser ? 0f : ICON_ALPHA);
+            menuFrame.setVisibility(View.GONE);
+        }
         menuFrame.setLayoutParams(new RelativeLayout.LayoutParams(initW, initH));
         menuFrame.setClipChildren(false);
         menuFrame.setClipToPadding(false);
@@ -1332,6 +1360,7 @@ Preferences.init(context);
         TitanicTextView tv = (TitanicTextView) mTitleView;
         boolean regularSize = (currentTokens == null || currentTokens.sizeClass == ModxTheme.SizeClass.REGULAR);
         boolean shouldRun = !stopChecking
+                && !hostInBackground
                 && isLoggedIn
                 && !focusMode
                 && rootFrame != null && rootFrame.getVisibility() == View.VISIBLE
@@ -1352,7 +1381,13 @@ Preferences.init(context);
     // ================================================================
     private void expandMenu() {
         cancelAllDrags();
+        iconHiddenByUser = false;
+        Preferences.setSavedMenuExpanded(getContext, true, false);
         menuFrame.animate().cancel();
+        mCollapsed.animate().cancel();
+        mCollapsed.setScaleX(1f);
+        mCollapsed.setScaleY(1f);
+        mCollapsed.setAlpha(ICON_ALPHA);
         mCollapsed.setVisibility(View.GONE);
         menuFrame.setVisibility(View.VISIBLE);
         menuFrame.setPivotX(0f);
@@ -1392,8 +1427,10 @@ Preferences.init(context);
         });
     }
 
-    private void collapseMenu(float iconAlpha) {
+    private void collapseMenu(final float iconAlpha) {
         cancelAllDrags();
+        iconHiddenByUser = (iconAlpha <= 0.01f);
+        Preferences.setSavedMenuExpanded(getContext, false, iconHiddenByUser);
         updateBottomDividerVisibility();
         Preferences.flush("menu_collapse");
         if (mTitleTitanic != null) {
@@ -1403,11 +1440,24 @@ Preferences.init(context);
             activeLoginHelper.onHostVisibilityChanged(false);
         }
         setWindowFocusable(false);
+        mCollapsed.animate().cancel();
         mCollapsed.setVisibility(View.VISIBLE);
         mCollapsed.setAlpha(iconAlpha);
         mCollapsed.setScaleX(0.75f);
         mCollapsed.setScaleY(0.75f);
-        mCollapsed.animate().scaleX(1f).scaleY(1f).setDuration(240).setInterpolator(new DecelerateInterpolator(1.4f)).start();
+        mCollapsed.animate().scaleX(1f).scaleY(1f).setDuration(240)
+            .setInterpolator(new DecelerateInterpolator(1.4f))
+            .withEndAction(new Runnable() {
+                @Override
+                public void run() {
+                    if (mCollapsed != null) {
+                        mCollapsed.setScaleX(1f);
+                        mCollapsed.setScaleY(1f);
+                        mCollapsed.setAlpha(iconAlpha);
+                    }
+                }
+            })
+            .start();
 
         menuFrame.animate().cancel();
         menuFrame.animate()
@@ -1477,6 +1527,7 @@ Preferences.init(context);
                 vmParams.x = nx;
                 vmParams.y = ny;
                 mWindowManager.updateViewLayout(rootFrame, vmParams);
+                Preferences.setSavedMenuPosition(getContext, vmParams.x, vmParams.y);
             }
             if (!isLoggedIn && contentScrollView != null) {
                 contentScrollView.post(new Runnable() {
@@ -2116,6 +2167,12 @@ Preferences.init(context);
                             showMenuToast("Window size reset");
                             return true;
                         }
+                        if (hasDraggedResize && menuFrame != null) {
+                            ViewGroup.LayoutParams savedLp = menuFrame.getLayoutParams();
+                            if (savedLp != null && savedLp.width > 0 && savedLp.height > 0) {
+                                Preferences.setSavedMenuSize(getContext, savedLp.width, savedLp.height, true);
+                            }
+                        }
                         if (!isLoggedIn && contentScrollView != null) {
                             contentScrollView.post(new Runnable() {
                                 @Override
@@ -2609,8 +2666,11 @@ Preferences.init(context);
                     case MotionEvent.ACTION_UP:
                     case MotionEvent.ACTION_CANCEL:
                         menuFrame.setAlpha(1f);
-                        mCollapsed.setAlpha(1f);
+                        mCollapsed.setAlpha(iconHiddenByUser ? 0f : ICON_ALPHA);
                         setAncestorsDisallowIntercept(view, false);
+                        if (moved && vmParams != null) {
+                            Preferences.setSavedMenuPosition(getContext, vmParams.x, vmParams.y);
+                        }
                         if (moved && !isLoggedIn && activeLoginHelper != null) {
                             activeLoginHelper.setMenuWindowDragging(false);
                         }
@@ -2879,6 +2939,9 @@ Preferences.init(context);
                     if (sidebarWinDragActive) {
                         sidebarWinDragActive = false;
                         if (menuFrame != null) menuFrame.setAlpha(1f);
+                        if (vmParams != null) {
+                            Preferences.setSavedMenuPosition(getContext, vmParams.x, vmParams.y);
+                        }
                         if (sidebarScroll != null) {
                             sidebarScroll.requestDisallowInterceptTouchEvent(false);
                         }
@@ -4903,6 +4966,17 @@ Preferences.init(context);
                 sidebarScroll.requestDisallowInterceptTouchEvent(false);
             }
         }
+        if (mCollapsed != null) {
+            mCollapsed.animate().cancel();
+            mCollapsed.setScaleX(1f);
+            mCollapsed.setScaleY(1f);
+            mCollapsed.setAlpha(iconHiddenByUser ? 0f : ICON_ALPHA);
+        }
+        if (menuFrame != null && menuFrame.getVisibility() == View.VISIBLE) {
+            menuFrame.setAlpha(1f);
+            menuFrame.setScaleX(1f);
+            menuFrame.setScaleY(1f);
+        }
         if (tabReorderController != null) {
             tabReorderController.cancel();
         }
@@ -5151,7 +5225,10 @@ Preferences.init(context);
 
     private void buildFeaturesAndCategories(String[] features) {
         cancelAllDrags();
-        final String prevTabName = getCurrentSelectedTabName();
+        String prevTabName = getCurrentSelectedTabName();
+        if (TextUtils.isEmpty(prevTabName)) {
+            prevTabName = Preferences.getSavedSelectedTab(getContext);
+        }
         final int prevContentScrollY = (contentScrollView != null) ? contentScrollView.getScrollY() : 0;
         final int prevSidebarScrollY = (sidebarScroll != null) ? sidebarScroll.getScrollY() : 0;
 
@@ -5284,7 +5361,10 @@ Preferences.init(context);
 
                 switch (type) {
                     case "Toggle": Switch(targetLayout, featNum, featName, switchedOn); break;
-                    case "SeekBar": SeekBar(targetLayout, featNum, featName, Integer.parseInt(strSplit[2]), Integer.parseInt(strSplit[3])); break;
+                    case "SeekBar": SeekBar(targetLayout, featNum, featName,
+                            Integer.parseInt(strSplit[2]),
+                            Integer.parseInt(strSplit[3]),
+                            strSplit.length > 4 ? Integer.parseInt(strSplit[4]) : Integer.parseInt(strSplit[2])); break;
                     case "Button": Button(targetLayout, featNum, featName); break;
                     case "ButtonOnOff": ButtonOnOff(targetLayout, featNum, featName, switchedOn); break;
                     case "Spinner": Spinner(targetLayout, featNum, featName, strSplit[2]); break;
@@ -5636,6 +5716,9 @@ Preferences.init(context);
 
     private void selectTab(TabHolder selected, boolean animate) {
         cancelAllDrags();
+        if (selected != null && selected.name != null) {
+            Preferences.setSavedSelectedTab(getContext, selected.name);
+        }
         for (TabHolder t : tabHolders) styleTab(t, t == selected, animate);
 
         contentLayout.removeAllViews();
@@ -5869,6 +5952,7 @@ private void resetWindowSizeToDefault() {
     ViewGroup.LayoutParams lp = menuFrame.getLayoutParams();
     if (lp == null) return;
     loginUserResized = false;
+    Preferences.clearSavedMenuSize(getContext);
     int minW = dp(MIN_MENU_WIDTH_DP);
     int minH = dp(MIN_MENU_HEIGHT_DP);
     int targetW = Math.min(dp(MENU_WIDTH), Math.max(minW, screenW() - dp(10)));
@@ -6078,6 +6162,7 @@ private void runPeriodicSessionCheck() {
                     sessionReverifyInFlight = false;
                     if (!isLoggedIn || stopChecking || instance == null) return;
                     if (fOk) {
+                        lastSessionVerifyElapsedMs = android.os.SystemClock.elapsedRealtime();
                         activeSessionToken = fFreshToken;
                         activeSessionUser = fUserOut;
                         activeSessionDeviceId = deviceIdToCheck;
@@ -6134,7 +6219,7 @@ private void showLoginScreen(final String forcedLogoutReason) {
     dismissUndoSnackbar(true);
     setFocusModeEnabled(false, false);
     detachLoginScrollListeners();
-    loginUserResized = false;
+    loginUserResized = Preferences.isSavedMenuUserResized(getContext);
     lastLoginAppliedScale = -1f;
 
     if (mHeaderView  != null) mHeaderView.setVisibility(View.GONE);
@@ -6187,6 +6272,7 @@ private void showLoginScreen(final String forcedLogoutReason) {
             boolean accentReset = Preferences.onSessionAuthenticated(activeSessionUser);
             setWindowFocusable(false);
             isLoggedIn = true;
+            lastSessionVerifyElapsedMs = android.os.SystemClock.elapsedRealtime();
 
             if (!loginUserResized && menuFrame != null) {
                 ViewGroup.LayoutParams mlp = menuFrame.getLayoutParams();
@@ -6452,6 +6538,9 @@ private void showLoginScreen(final String forcedLogoutReason) {
                     }
                     if (wasDragging) {
                         loginHelper.setMenuWindowDragging(false);
+                        if (vmParams != null) {
+                            Preferences.setSavedMenuPosition(getContext, vmParams.x, vmParams.y);
+                        }
                         return true;
                     }
                     if (action == MotionEvent.ACTION_UP
@@ -6583,14 +6672,19 @@ for (final long delay : new long[]{ 50, 200, 500, 1000, 2000, 4000 }) {
         }
     }, delay);
 }
-    if (isViewCollapsed()) {
+    boolean hasSavedToken = !TextUtils.isEmpty(SecureTokenStore.loadToken(getContext));
+    boolean keepCollapsedForAutoLogin = TextUtils.isEmpty(forcedLogoutReason)
+            && hasSavedToken
+            && Preferences.hasSavedMenuExpanded(getContext)
+            && !Preferences.isSavedMenuExpanded(getContext);
+    if (isViewCollapsed() && !keepCollapsedForAutoLogin) {
         menuFrame.post(new Runnable() {
             @Override
             public void run() {
                 try { expandMenu(); } catch (Exception ignored) { }
             }
         });
-    } else {
+    } else if (!isViewCollapsed()) {
         menuFrame.post(new Runnable() {
             @Override
             public void run() {
@@ -6601,13 +6695,43 @@ for (final long delay : new long[]{ 50, 200, 500, 1000, 2000, 4000 }) {
         });
     }
 }
+    private int resolveInitialWindowX(int estW) {
+        int rawX = Preferences.hasSavedMenuPosition(getContext)
+                ? Preferences.getSavedMenuX(getContext, POS_X)
+                : POS_X;
+        return Math.max(0, Math.min(rawX, Math.max(0, screenW() - estW)));
+    }
+
+    private int resolveInitialWindowY(int estH) {
+        int rawY = Preferences.hasSavedMenuPosition(getContext)
+                ? Preferences.getSavedMenuY(getContext, effectivePosY)
+                : effectivePosY;
+        return Math.max(0, Math.min(rawY, Math.max(0, screenH() - estH)));
+    }
+
+    private int estimatedWindowWidthForInit() {
+        if (menuFrame != null && menuFrame.getVisibility() == View.VISIBLE && menuFrame.getLayoutParams() != null
+                && menuFrame.getLayoutParams().width > 0) {
+            return menuFrame.getLayoutParams().width;
+        }
+        return dp(87);
+    }
+
+    private int estimatedWindowHeightForInit() {
+        if (menuFrame != null && menuFrame.getVisibility() == View.VISIBLE && menuFrame.getLayoutParams() != null
+                && menuFrame.getLayoutParams().height > 0) {
+            return menuFrame.getLayoutParams().height;
+        }
+        return dp(87);
+    }
+
     @SuppressLint("WrongConstant")
     public void SetWindowManagerWindowService() {
         int iparams = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ? 2038 : 2002;
         vmParams = new WindowManager.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, iparams, 8 | FLAG_TRANSLUCENT_STATUS, -3);
         vmParams.gravity = 51;
-        vmParams.x = POS_X;
-        vmParams.y = effectivePosY;
+        vmParams.x = resolveInitialWindowX(estimatedWindowWidthForInit());
+        vmParams.y = resolveInitialWindowY(estimatedWindowHeightForInit());
         vmParams.flags |= WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
     vmParams.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
                            | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN;
@@ -6625,8 +6749,8 @@ for (final long delay : new long[]{ 50, 200, 500, 1000, 2000, 4000 }) {
     public void SetWindowManagerActivity() {
         vmParams = new WindowManager.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, POS_X, POS_Y, WindowManager.LayoutParams.TYPE_APPLICATION, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_IN_OVERSCAN | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN | WindowManager.LayoutParams.FLAG_SPLIT_TOUCH, PixelFormat.TRANSPARENT);
         vmParams.gravity = 51;
-        vmParams.x = POS_X;
-        vmParams.y = effectivePosY;
+        vmParams.x = resolveInitialWindowX(estimatedWindowWidthForInit());
+        vmParams.y = resolveInitialWindowY(estimatedWindowHeightForInit());
         mWindowManager = ((Activity) getContext).getWindowManager();
         mWindowManager.addView(rootFrame, vmParams);
         if (BuildConfig.SEC_DIAG) {
@@ -6649,6 +6773,164 @@ for (final long delay : new long[]{ 50, 200, 500, 1000, 2000, 4000 }) {
         updateHeaderWaveState();
         if (activeLoginHelper != null) {
             activeLoginHelper.onHostVisibilityChanged(view == View.VISIBLE && !isLoggedIn);
+        }
+    }
+
+    public boolean isDestroyed() {
+        return stopChecking || instance != this;
+    }
+
+    private static boolean isAttachedToWindowCompat(View v) {
+        if (v == null) return false;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
+            return v.isAttachedToWindow();
+        }
+        return v.getWindowToken() != null;
+    }
+
+    public void saveMenuUiState(boolean syncCommit) {
+        if (getContext == null) return;
+        boolean hasPos = (vmParams != null);
+        int x = hasPos ? vmParams.x : 0;
+        int y = hasPos ? vmParams.y : 0;
+        int w = 0;
+        int h = 0;
+        if (menuFrame != null) {
+            ViewGroup.LayoutParams lp = menuFrame.getLayoutParams();
+            w = (lp != null && lp.width > 0) ? lp.width : menuFrame.getWidth();
+            h = (lp != null && lp.height > 0) ? lp.height : menuFrame.getHeight();
+        }
+        boolean expanded = (menuFrame != null && menuFrame.getVisibility() == View.VISIBLE && !isViewCollapsed());
+        String tab = getCurrentSelectedTabName();
+        Preferences.saveMenuUiState(
+                getContext,
+                x, y, hasPos,
+                w, h, loginUserResized,
+                expanded, iconHiddenByUser,
+                tab, syncCommit
+        );
+    }
+
+    public void ensureAttachedAndVisible() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post(new Runnable() {
+                @Override
+                public void run() {
+                    ensureAttachedAndVisible();
+                }
+            });
+            return;
+        }
+        if (isDestroyed() || rootFrame == null || mWindowManager == null) return;
+
+        if (rootFrame.getParent() == null && !isAttachedToWindowCompat(rootFrame) && vmParams != null) {
+            try {
+                mWindowManager.addView(rootFrame, vmParams);
+            } catch (Exception e) {
+                if (BuildConfig.SEC_DIAG) {
+                    SecurityNative.diagUi("ensureAttachedAndVisible addView failed: " + SecurityNative.diagException(e));
+                }
+            }
+        }
+        if (mRootContainer != null && mRootContainer.getParent() == null) {
+            try {
+                rootFrame.addView(mRootContainer);
+            } catch (Exception ignored) { }
+        }
+
+        rootFrame.setVisibility(View.VISIBLE);
+        lastMenuVisibility = View.VISIBLE;
+
+        if (mCollapsed != null) mCollapsed.animate().cancel();
+        if (menuFrame != null) menuFrame.animate().cancel();
+
+        boolean shouldExpand = Preferences.hasSavedMenuExpanded(getContext)
+                ? Preferences.isSavedMenuExpanded(getContext)
+                : !isViewCollapsed();
+        if (shouldExpand && menuFrame != null && mCollapsed != null) {
+            mCollapsed.setVisibility(View.GONE);
+            mCollapsed.setScaleX(1f);
+            mCollapsed.setScaleY(1f);
+            mCollapsed.setAlpha(ICON_ALPHA);
+            menuFrame.setVisibility(View.VISIBLE);
+            menuFrame.setAlpha(1f);
+            menuFrame.setScaleX(1f);
+            menuFrame.setScaleY(1f);
+        } else if (mCollapsed != null && menuFrame != null) {
+            menuFrame.setVisibility(View.GONE);
+            menuFrame.setAlpha(1f);
+            menuFrame.setScaleX(1f);
+            menuFrame.setScaleY(1f);
+            mCollapsed.setVisibility(View.VISIBLE);
+            mCollapsed.setScaleX(1f);
+            mCollapsed.setScaleY(1f);
+            mCollapsed.setAlpha(iconHiddenByUser ? 0f : ICON_ALPHA);
+        }
+
+        keepInsideScreen();
+        if (isLoggedIn) {
+            updateHeaderWaveState();
+        }
+    }
+
+    public void onHostBackgrounded() {
+        if (isDestroyed()) return;
+        hostInBackground = true;
+        SecurityNative.setHostBackgrounded(true);
+        cancelAllDrags();
+        if (mTitleTitanic != null) {
+            mTitleTitanic.setPaused(true);
+        }
+        stopPeriodicSessionCheck();
+        if (activeLoginHelper != null) {
+            activeLoginHelper.onHostVisibilityChanged(false);
+        }
+        if (!isLoggedIn && windowIsFocusable) {
+            setWindowFocusable(false);
+        }
+        saveMenuUiState(false);
+        Preferences.flush("host_backgrounded");
+    }
+
+    public void onHostForegroundResumed() {
+        if (isDestroyed()) return;
+        hostInBackground = false;
+        SecurityNative.setHostBackgrounded(false);
+        ensureAttachedAndVisible();
+        if (!isLoggedIn) {
+            boolean expanded = (menuFrame != null && menuFrame.getVisibility() == View.VISIBLE && !isViewCollapsed());
+            if (expanded) {
+                setWindowFocusable(true);
+                if (activeLoginHelper != null) {
+                    activeLoginHelper.prepareActionModeHost();
+                    activeLoginHelper.onHostVisibilityChanged(true);
+                }
+            }
+        } else {
+            updateHeaderWaveState();
+            long nowElapsed = android.os.SystemClock.elapsedRealtime();
+            long elapsed = (lastSessionVerifyElapsedMs > 0L)
+                    ? (nowElapsed - lastSessionVerifyElapsedMs)
+                    : SESSION_REVERIFY_INTERVAL_MS;
+            if (elapsed >= SESSION_REVERIFY_INTERVAL_MS) {
+                runPeriodicSessionCheck();
+            } else {
+                long remaining = Math.max(1000L, SESSION_REVERIFY_INTERVAL_MS - elapsed);
+                startPeriodicSessionCheck(remaining);
+            }
+        }
+    }
+
+    public void onHostConfigurationChanged() {
+        if (isDestroyed()) return;
+        keepInsideScreen();
+        if (menuFrame != null && menuFrame.getVisibility() == View.VISIBLE) {
+            ViewGroup.LayoutParams mlp = menuFrame.getLayoutParams();
+            int curW = (mlp != null && mlp.width > 0) ? mlp.width : menuFrame.getWidth();
+            int curH = (mlp != null && mlp.height > 0) ? mlp.height : menuFrame.getHeight();
+            if (curW > 0 && curH > 0) {
+                applyResponsiveScale(curW, curH);
+            }
         }
     }
 
@@ -6781,8 +7063,11 @@ private void setWindowFocusable(boolean focusable) {
     }
 
     private void cleanupMenuResources(String flushReason) {
+        saveMenuUiState(true);
         Preferences.flush(flushReason);
         Preferences.onSessionCleared();
+        hostInBackground = false;
+        SecurityNative.setHostBackgrounded(false);
         stopChecking = true;
         isLoggedIn = false;
         if (mTitleTitanic != null) {
@@ -6859,10 +7144,18 @@ private void setWindowFocusable(boolean focusable) {
         }
         if (rootFrame != null && mWindowManager != null) {
             try { rootFrame.removeView(mRootContainer); } catch (Exception ignored) { }
-            try { mWindowManager.removeView(rootFrame); } catch (Exception ignored) { }
+            try {
+                mWindowManager.removeViewImmediate(rootFrame);
+            } catch (Exception e1) {
+                try { mWindowManager.removeView(rootFrame); } catch (Exception ignored) { }
+            }
         }
         if (tpPadView != null && tpPadWindowManager != null) {
-            try { tpPadWindowManager.removeView(tpPadView); } catch (Exception ignored) { }
+            try {
+                tpPadWindowManager.removeViewImmediate(tpPadView);
+            } catch (Exception e1) {
+                try { tpPadWindowManager.removeView(tpPadView); } catch (Exception ignored) { }
+            }
         }
         if (instance == this) {
             instance = null;
@@ -7255,7 +7548,10 @@ private void setWindowFocusable(boolean focusable) {
             String[] strSplit = feature.split("_");
             switch (strSplit[0]) {
                 case "Toggle": Switch(linearLayout, featNum, strSplit[1], switchedOn); break;
-                case "SeekBar": SeekBar(linearLayout, featNum, strSplit[1], Integer.parseInt(strSplit[2]), Integer.parseInt(strSplit[3])); break;
+                case "SeekBar": SeekBar(linearLayout, featNum, strSplit[1],
+                        Integer.parseInt(strSplit[2]),
+                        Integer.parseInt(strSplit[3]),
+                        strSplit.length > 4 ? Integer.parseInt(strSplit[4]) : Integer.parseInt(strSplit[2])); break;
                 case "Button": Button(linearLayout, featNum, strSplit[1]); break;
                 case "ButtonOnOff": ButtonOnOff(linearLayout, featNum, strSplit[1], switchedOn); break;
                 case "Spinner": Spinner(linearLayout, featNum, strSplit[1], strSplit[2]); break;
@@ -7467,8 +7763,23 @@ private void setWindowFocusable(boolean focusable) {
         linLayout.addView(card);
     }
 
+    private static String formatSeekBarChipText(int featNum, int internalVal) {
+        if (featNum == 103) return String.valueOf(internalVal + 30);
+        if (featNum == 162) return internalVal + "%";
+        return String.valueOf(internalVal);
+    }
+
+    private static String getSeekBarSubtitle(int featNum) {
+        if (featNum == 162) return "Scale 0.5x\u20132.0x (visual size, default 100%)";
+        return null;
+    }
+
     private void SeekBar(LinearLayout linLayout, final int featNum, final String featName, final int min, final int max) {
-        final int defaultVal = min;
+        SeekBar(linLayout, featNum, featName, min, max, min);
+    }
+
+    private void SeekBar(LinearLayout linLayout, final int featNum, final String featName, final int min, final int max, final int rawDefaultVal) {
+        final int defaultVal = Math.max(min, Math.min(max, rawDefaultVal));
 
         int startVal = Preferences.readInitialInt(featName, featNum, defaultVal);
         if (startVal < min) startVal = min;
@@ -7489,8 +7800,12 @@ private void setWindowFocusable(boolean focusable) {
         head.setClipChildren(false);
         head.setClipToPadding(false);
 
+        LinearLayout labelCol = new LinearLayout(getContext);
+        labelCol.setOrientation(LinearLayout.VERTICAL);
+        labelCol.setLayoutParams(new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f));
+        labelCol.setPadding(0, 0, dp(8), 0);
+
         TextView label = new TextView(getContext);
-        label.setLayoutParams(new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f));
         label.setText(featName);
         label.setTextColor(ModxTheme.FG);
         label.setTypeface(fontBold);
@@ -7499,14 +7814,28 @@ private void setWindowFocusable(boolean focusable) {
         label.setMaxLines(1);
         label.setEllipsize(TextUtils.TruncateAt.END);
         label.setIncludeFontPadding(false);
-        label.setPadding(0, 0, dp(8), 0);
+        labelCol.addView(label);
+
+        String subtitleText = getSeekBarSubtitle(featNum);
+        if (!TextUtils.isEmpty(subtitleText)) {
+            TextView sub = new TextView(getContext);
+            sub.setText(subtitleText);
+            sub.setTextColor(ModxTheme.MUTED);
+            sub.setTypeface(fontRegular);
+            sub.setTextSize(12f);
+            sub.setSingleLine(true);
+            sub.setMaxLines(1);
+            sub.setEllipsize(TextUtils.TruncateAt.END);
+            sub.setIncludeFontPadding(false);
+            sub.setPadding(0, dp(2), 0, 0);
+            labelCol.addView(sub);
+        }
 
         final TextView chip = new TextView(getContext);
         mDragIgnoredViews.put(chip, Boolean.TRUE);
         chip.setTag("no_scale");
         chip.setLayoutParams(new LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT));
-        int displayStart = (featNum == 103) ? (startVal + 30) : startVal;
-        chip.setText(String.valueOf(displayStart));
+        chip.setText(formatSeekBarChipText(featNum, startVal));
         chip.setTextColor(COLOR_ACCENT);
         chip.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         chip.setTextSize(11.5f);
@@ -7517,7 +7846,7 @@ private void setWindowFocusable(boolean focusable) {
         chip.setBackground(ModxTheme.pillBadgeBg(
                 getContext, ModxTheme.accentSoft(COLOR_ACCENT), ModxTheme.accentLine(COLOR_ACCENT)));
 
-        head.addView(label);
+        head.addView(labelCol);
         head.addView(chip);
 
         final SeekBar seekBar = new SeekBar(getContext);
@@ -7562,8 +7891,7 @@ private void setWindowFocusable(boolean focusable) {
                         seekBar.setProgress(val);
                         return;
                     }
-                    int disp = (featNum == 103) ? (val + 30) : val;
-                    chip.setText(String.valueOf(disp));
+                    chip.setText(formatSeekBarChipText(featNum, val));
                     if (z) {
                         ModxTheme.hapticTick(s);
                     }
@@ -7588,7 +7916,9 @@ private void setWindowFocusable(boolean focusable) {
                     editText.setHint(dMin + " .. " + dMax);
                     editText.setInputType(InputType.TYPE_CLASS_NUMBER);
                     editText.setKeyListener(DigitsKeyListener.getInstance("0123456789"));
-                    editText.setText(chip.getText());
+                    String digitsOnly = chip.getText() != null
+                            ? chip.getText().toString().replaceAll("[^0-9]", "") : "";
+                    editText.setText(digitsOnly);
                     editText.setSelection(editText.getText().length());
                     showInputDialog(featName, editText, new Runnable() {
                             @Override
@@ -8759,8 +9089,7 @@ private void setWindowFocusable(boolean focusable) {
         beginProgrammaticUpdate();
         try {
             h.seekBar.setProgress(clamped);
-            int disp = (featNum == 103) ? (clamped + 30) : clamped;
-            h.chip.setText(String.valueOf(disp));
+            h.chip.setText(formatSeekBarChipText(featNum, clamped));
         } finally {
             endProgrammaticUpdate();
         }

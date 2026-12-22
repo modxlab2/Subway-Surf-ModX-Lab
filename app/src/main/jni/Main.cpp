@@ -42,7 +42,7 @@ static const char* bootStepName(int s) {
         "0-constructor","1-logging","2-crash-handler","3-hack-thread",
         "4-lib-loaded","5-module-base","6-phase1","7-phase2a",
         "8-phase2b","9-phase2c","10-phase3","11-phase4",
-        "12-phase5","13-render","14-complete"
+        "12-phase7","13-render","14-complete"
     };
     return (s >= 0 && s < 15) ? names[s] : "?";
 }
@@ -350,6 +350,16 @@ static std::atomic<bool> g_UnlimitedJetpackTime{false};
 static std::atomic<bool> g_ReviveReward     {false};
 static std::atomic<bool> g_FreezeCoins      {false};
 static std::atomic<bool> g_FreezeScore      {false};
+static std::atomic<int>  g_PlayerSizePercent{100};
+
+static constexpr int kPlayerSizeMinPct = 50;
+static constexpr int kPlayerSizeMaxPct = 200;
+
+static inline int clampPlayerSizePercent(int v) {
+    if (v < kPlayerSizeMinPct) return kPlayerSizeMinPct;
+    if (v > kPlayerSizeMaxPct) return kPlayerSizeMaxPct;
+    return v;
+}
 
 // ================================================================
 //  HOOK MACROS
@@ -424,6 +434,54 @@ static void   (*old_OnRevivedWithCurrency)(void*)             = nullptr;
 static void   (*old_MockRevivedWithCurrency)(void*)           = nullptr;
 static void   (*old_HandleCoinsPickedUp)(void*)               = nullptr;
 static void   (*old_HandlePointsEarned)(void*)                = nullptr;
+
+// ================================================================
+//  PLAYER SIZE — strictly name-based IL2CPP pointers & hooks
+// ================================================================
+struct NativeVec3 {
+    float x;
+    float y;
+    float z;
+};
+
+static DWORD  g_Off_Obj_CachedPtr  = 0;
+static DWORD  g_Off_CGC_Info       = 0;
+static DWORD  g_Off_CI_IsAssigned  = 0;
+
+static void* (*fn_Component_get_transform)(void*)                               = nullptr;
+static void* (*fn_Component_GetComponentInParent)(void*, void*, bool)           = nullptr;
+static void  (*fn_Transform_get_localScale_Injected)(void*, NativeVec3*)        = nullptr;
+static void  (*fn_Transform_set_localScale_Injected)(void*, const NativeVec3*)  = nullptr;
+
+static void* (*fn_MCS_get_MainCharacter)(void*)       = nullptr;
+static bool  (*fn_CI_get_IsMainCharacter)(void*)      = nullptr;
+static void* (*fn_CI_get_Motor)(void*)                = nullptr;
+static void* (*fn_CI_get_Graphics)(void*)             = nullptr;
+static void* (*fn_CGC_get_ModelGraphics)(void*)       = nullptr;
+
+static void* g_CharacterInfoSystemType = nullptr;
+
+static std::atomic<void*> g_MainCharacterSystem {nullptr};
+static std::atomic<void*> g_MainCharacterInfo   {nullptr};
+static std::atomic<void*> g_MainMotor           {nullptr};
+static std::atomic<void*> g_MainGraphicsCtrl    {nullptr};
+static std::atomic<void*> g_MainModelGraphics   {nullptr};
+
+static void*      g_ScaleTargetTransform   = nullptr;
+static NativeVec3 g_ScaleBaseLocalScale    {1.0f, 1.0f, 1.0f};
+static bool       g_HasCustomScaleApplied  = false;
+static bool       g_LoggedPlayerScaleApply = false;
+static bool       g_LoggedPlayerScaleReset = false;
+
+static void   (*old_MCS_Setup)(void*)                         = nullptr;
+static void   (*old_MCS_RegisterCharacter)(void*, void*, int*)= nullptr;
+static void   (*old_MCS_RemoveCharacter)(void*, void*)        = nullptr;
+static void   (*old_CI_OnDestroy)(void*)                      = nullptr;
+static void   (*old_CGC_ReparentGraphics)(void*)              = nullptr;
+static void   (*old_CGC_AssignCharacterOutfit)(void*, void*, int) = nullptr;
+static void   (*old_CGC_OnStartRunTransition)(void*)          = nullptr;
+static void   (*old_CGC_OnRevive)(void*)                      = nullptr;
+static void   (*old_CG_Update)(void*)                         = nullptr;
 
 // ================================================================
 //  AD REMOVE — SYBO.Ads.AdManager.HasAdAvailable
@@ -534,7 +592,195 @@ static float new_get_MaxSpeed(void* s) {
     if (v > 0) return (float)v;
     return old_get_MaxSpeed ? old_get_MaxSpeed(s) : 0.0f;
 }
+static inline bool isUnityObjAlive(void* obj) {
+    if (!obj) return false;
+    if (g_Off_Obj_CachedPtr > 0) {
+        void* cachedPtr = *reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(obj) + g_Off_Obj_CachedPtr);
+        return cachedPtr != nullptr;
+    }
+    return true;
+}
+
+static inline bool isValidScaleVec(const NativeVec3& v) {
+    return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z)
+        && v.x > 0.01f && v.y > 0.01f && v.z > 0.01f
+        && v.x < 50.0f && v.y < 50.0f && v.z < 50.0f;
+}
+
+static bool isMainCharacterInfoInstance(void* info) {
+    if (!isUnityObjAlive(info)) return false;
+    if (info == g_MainCharacterInfo.load()) return true;
+
+    void* sys = g_MainCharacterSystem.load();
+    if (sys && fn_MCS_get_MainCharacter) {
+        void* sysMain = fn_MCS_get_MainCharacter(sys);
+        if (sysMain == info) return true;
+        if (sysMain != nullptr && sysMain != info) return false;
+    }
+
+    if (fn_CI_get_IsMainCharacter) {
+        bool assigned = true;
+        if (g_Off_CI_IsAssigned > 0) {
+            assigned = *reinterpret_cast<bool*>(reinterpret_cast<uintptr_t>(info) + g_Off_CI_IsAssigned);
+        }
+        if (assigned && fn_CI_get_IsMainCharacter(info)) return true;
+    }
+    return false;
+}
+
+static void clearTrackedLocalPlayer() {
+    g_MainCharacterInfo.store(nullptr);
+    g_MainMotor.store(nullptr);
+    g_MainGraphicsCtrl.store(nullptr);
+    g_MainModelGraphics.store(nullptr);
+    g_ScaleTargetTransform  = nullptr;
+    g_ScaleBaseLocalScale   = {1.0f, 1.0f, 1.0f};
+    g_HasCustomScaleApplied = false;
+}
+
+static void refreshLocalPlayerFromInfo(void* info) {
+    if (!isUnityObjAlive(info)) return;
+    g_MainCharacterInfo.store(info);
+    if (fn_CI_get_Motor) {
+        void* motor = fn_CI_get_Motor(info);
+        if (isUnityObjAlive(motor)) g_MainMotor.store(motor);
+    }
+    if (fn_CI_get_Graphics) {
+        void* gc = fn_CI_get_Graphics(info);
+        if (isUnityObjAlive(gc)) {
+            g_MainGraphicsCtrl.store(gc);
+            if (fn_CGC_get_ModelGraphics) {
+                void* mg = fn_CGC_get_ModelGraphics(gc);
+                if (isUnityObjAlive(mg)) g_MainModelGraphics.store(mg);
+            }
+        }
+    }
+}
+
+static bool refreshLocalPlayerFromGraphicsCtrl(void* ctrl) {
+    if (!isUnityObjAlive(ctrl)) return false;
+    void* info = nullptr;
+    if (g_Off_CGC_Info > 0) {
+        info = *reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(ctrl) + g_Off_CGC_Info);
+    }
+    bool isLocal = (ctrl == g_MainGraphicsCtrl.load()) || isMainCharacterInfoInstance(info);
+    if (!isLocal) return false;
+
+    if (isUnityObjAlive(info)) {
+        g_MainCharacterInfo.store(info);
+        if (fn_CI_get_Motor) {
+            void* motor = fn_CI_get_Motor(info);
+            if (isUnityObjAlive(motor)) g_MainMotor.store(motor);
+        }
+    }
+    g_MainGraphicsCtrl.store(ctrl);
+    if (fn_CGC_get_ModelGraphics) {
+        void* mg = fn_CGC_get_ModelGraphics(ctrl);
+        if (isUnityObjAlive(mg)) g_MainModelGraphics.store(mg);
+    }
+    return true;
+}
+
+static void syncLocalPlayerScale() {
+    if (!fn_Component_get_transform ||
+        !fn_Transform_get_localScale_Injected ||
+        !fn_Transform_set_localScale_Injected) {
+        return;
+    }
+
+    void* mg = g_MainModelGraphics.load();
+    if (!isUnityObjAlive(mg)) {
+        void* gc = g_MainGraphicsCtrl.load();
+        if (isUnityObjAlive(gc) && fn_CGC_get_ModelGraphics) {
+            mg = fn_CGC_get_ModelGraphics(gc);
+            if (isUnityObjAlive(mg)) g_MainModelGraphics.store(mg);
+            else mg = nullptr;
+        } else {
+            mg = nullptr;
+        }
+    }
+    if (!mg) return;
+
+    void* tr = fn_Component_get_transform(mg);
+    if (!isUnityObjAlive(tr)) return;
+
+    int pct = clampPlayerSizePercent(g_PlayerSizePercent.load());
+
+    if (tr != g_ScaleTargetTransform) {
+        NativeVec3 cur{1.0f, 1.0f, 1.0f};
+        fn_Transform_get_localScale_Injected(tr, &cur);
+        if (!isValidScaleVec(cur)) cur = {1.0f, 1.0f, 1.0f};
+        g_ScaleTargetTransform  = tr;
+        g_ScaleBaseLocalScale   = cur;
+        g_HasCustomScaleApplied = false;
+    }
+
+    if (pct == 100) {
+        if (g_HasCustomScaleApplied) {
+            NativeVec3 cur{1.0f, 1.0f, 1.0f};
+            fn_Transform_get_localScale_Injected(tr, &cur);
+            if (fabsf(cur.x - g_ScaleBaseLocalScale.x) > 1e-4f ||
+                fabsf(cur.y - g_ScaleBaseLocalScale.y) > 1e-4f ||
+                fabsf(cur.z - g_ScaleBaseLocalScale.z) > 1e-4f) {
+                fn_Transform_set_localScale_Injected(tr, &g_ScaleBaseLocalScale);
+            }
+            g_HasCustomScaleApplied = false;
+            if (!g_LoggedPlayerScaleReset) {
+                g_LoggedPlayerScaleReset = true;
+                LOGI("[PlayerSize] Restored base scale (%.2f, %.2f, %.2f)",
+                     g_ScaleBaseLocalScale.x, g_ScaleBaseLocalScale.y, g_ScaleBaseLocalScale.z);
+            }
+        }
+        return;
+    }
+
+    const float factor = static_cast<float>(pct) / 100.0f;
+    const NativeVec3 target{
+        g_ScaleBaseLocalScale.x * factor,
+        g_ScaleBaseLocalScale.y * factor,
+        g_ScaleBaseLocalScale.z * factor
+    };
+    if (!isValidScaleVec(target)) return;
+
+    NativeVec3 cur{1.0f, 1.0f, 1.0f};
+    fn_Transform_get_localScale_Injected(tr, &cur);
+    if (!g_HasCustomScaleApplied ||
+        fabsf(cur.x - target.x) > 1e-4f ||
+        fabsf(cur.y - target.y) > 1e-4f ||
+        fabsf(cur.z - target.z) > 1e-4f) {
+        fn_Transform_set_localScale_Injected(tr, &target);
+        g_HasCustomScaleApplied = true;
+        if (!g_LoggedPlayerScaleApply) {
+            g_LoggedPlayerScaleApply = true;
+            LOGI("[PlayerSize] Applied %d%% (%.2fx) -> (%.2f, %.2f, %.2f)",
+                 pct, factor, target.x, target.y, target.z);
+        }
+    }
+}
+
+static void tryDiscoverLocalPlayerFromComponent(void* comp, bool throttle) {
+    if (g_MainCharacterInfo.load() != nullptr) return;
+    if (!isUnityObjAlive(comp) || !fn_Component_GetComponentInParent || !g_CharacterInfoSystemType) return;
+    if (throttle) {
+        static std::atomic<int> s_probeSkip{0};
+        if ((s_probeSkip.fetch_add(1, std::memory_order_relaxed) & 15) != 0) return;
+    }
+    void* info = fn_Component_GetComponentInParent(comp, g_CharacterInfoSystemType, false);
+    if (isMainCharacterInfoInstance(info)) {
+        refreshLocalPlayerFromInfo(info);
+        LOGI("[PlayerSize] Discovered local CharacterInfo=%p", info);
+    }
+}
+
 static void new_UpdateMovement(void* s) {
+    if (s) {
+        if (g_MainMotor.load() == nullptr) {
+            tryDiscoverLocalPlayerFromComponent(s, false);
+        }
+        if (s == g_MainMotor.load()) {
+            syncLocalPlayerScale();
+        }
+    }
     if (g_FreezeCharacter.load()) return;
     if (old_UpdateMovement) old_UpdateMovement(s);
 }
@@ -608,6 +854,81 @@ static void new_HandlePointsEarned(void* s) {
     if (old_HandlePointsEarned) old_HandlePointsEarned(s);
 }
 
+static void new_MCS_Setup(void* sys) {
+    if (old_MCS_Setup) old_MCS_Setup(sys);
+    g_MainCharacterSystem.store(sys);
+    if (sys && fn_MCS_get_MainCharacter) {
+        void* info = fn_MCS_get_MainCharacter(sys);
+        if (isUnityObjAlive(info)) refreshLocalPlayerFromInfo(info);
+    }
+    syncLocalPlayerScale();
+}
+
+static void new_MCS_RegisterCharacter(void* sys, void* info, int* outId) {
+    if (old_MCS_RegisterCharacter) old_MCS_RegisterCharacter(sys, info, outId);
+    g_MainCharacterSystem.store(sys);
+    void* mainInfo = (sys && fn_MCS_get_MainCharacter) ? fn_MCS_get_MainCharacter(sys) : nullptr;
+    if (isUnityObjAlive(mainInfo)) {
+        refreshLocalPlayerFromInfo(mainInfo);
+    } else if (outId && *outId == 0 && isUnityObjAlive(info)) {
+        refreshLocalPlayerFromInfo(info);
+    }
+    syncLocalPlayerScale();
+}
+
+static void new_MCS_RemoveCharacter(void* sys, void* info) {
+    if (info && info == g_MainCharacterInfo.load()) {
+        clearTrackedLocalPlayer();
+    }
+    if (old_MCS_RemoveCharacter) old_MCS_RemoveCharacter(sys, info);
+}
+
+static void new_CI_OnDestroy(void* info) {
+    if (info && info == g_MainCharacterInfo.load()) {
+        clearTrackedLocalPlayer();
+    }
+    if (old_CI_OnDestroy) old_CI_OnDestroy(info);
+}
+
+static void new_CGC_ReparentGraphics(void* ctrl) {
+    if (old_CGC_ReparentGraphics) old_CGC_ReparentGraphics(ctrl);
+    if (refreshLocalPlayerFromGraphicsCtrl(ctrl)) {
+        syncLocalPlayerScale();
+    }
+}
+
+static void new_CGC_AssignCharacterOutfit(void* ctrl, void* outfit, int mode) {
+    if (old_CGC_AssignCharacterOutfit) old_CGC_AssignCharacterOutfit(ctrl, outfit, mode);
+    if (refreshLocalPlayerFromGraphicsCtrl(ctrl)) {
+        syncLocalPlayerScale();
+    }
+}
+
+static void new_CGC_OnStartRunTransition(void* ctrl) {
+    if (old_CGC_OnStartRunTransition) old_CGC_OnStartRunTransition(ctrl);
+    if (refreshLocalPlayerFromGraphicsCtrl(ctrl)) {
+        syncLocalPlayerScale();
+    }
+}
+
+static void new_CGC_OnRevive(void* ctrl) {
+    if (old_CGC_OnRevive) old_CGC_OnRevive(ctrl);
+    if (refreshLocalPlayerFromGraphicsCtrl(ctrl)) {
+        syncLocalPlayerScale();
+    }
+}
+
+static void new_CG_Update(void* cg) {
+    if (old_CG_Update) old_CG_Update(cg);
+    if (!cg) return;
+    if (g_MainModelGraphics.load() == nullptr) {
+        tryDiscoverLocalPlayerFromComponent(cg, true);
+    }
+    if (cg == g_MainModelGraphics.load()) {
+        syncLocalPlayerScale();
+    }
+}
+
 // ★ AD REMOVE: always return false — no ads available
 static bool new_HasAdAvailable(void* s, int adUnit) {
     (void)s; (void)adUnit;
@@ -632,6 +953,7 @@ static void resetAllFeaturesOnLockdown() {
     g_FreezeCharacter.store(false);
     g_CharacterSpeed.store(0);
     g_AirJumpHeight.store(0);
+    g_PlayerSizePercent.store(100);
     g_CameraMode.store(0);
     g_HideJetpack.store(false);
     g_HidePogostick.store(false);
@@ -655,12 +977,18 @@ static void resetAllFeaturesOnLockdown() {
 
 static void* heartbeat_thread(void*) {
     int n = 0;
+    int failStreak = 0;
     while (true) {
         sleep(20); n++;
         if (n == 1) markStartupComplete();
         if (!SecurityGuard::periodicReverify() || !SecurityGuard::isReadyForHooks()) {
-            resetAllFeaturesOnLockdown();
-            _exit(1);
+            failStreak++;
+            if (failStreak >= 3) {
+                resetAllFeaturesOnLockdown();
+                _exit(1);
+            }
+        } else {
+            failStreak = 0;
         }
     }
     return nullptr;
@@ -863,6 +1191,127 @@ static void installPhase6() {
     }
 }
 
+static void installPhase7() {
+    // 1. UnityEngine.Object: m_CachedPtr field for liveness check
+    {
+        auto C = new LoadClass(OBFUSCATE("UnityEngine"), OBFUSCATE("Object"));
+        if (C && C->thisclass) {
+            g_Off_Obj_CachedPtr = C->GetFieldOffset(OBFUSCATE("m_CachedPtr"));
+        } else {
+            LOGW("[PlayerSize] UnityEngine.Object class not found");
+        }
+    }
+
+    // 2. UnityEngine.Component: get_transform() & GetComponentInParent(Type, bool)
+    {
+        auto C = new LoadClass(OBFUSCATE("UnityEngine"), OBFUSCATE("Component"));
+        if (C && C->thisclass) {
+            DWORD oTr = C->GetMethodOffsetByName(OBFUSCATE("get_transform"), 0);
+            DWORD oGp = C->GetMethodOffsetByName(OBFUSCATE("GetComponentInParent"), 2);
+            if (oTr) fn_Component_get_transform = reinterpret_cast<void* (*)(void*)>(static_cast<uintptr_t>(oTr));
+            else LOGW("[PlayerSize] Component.get_transform not found");
+            if (oGp) fn_Component_GetComponentInParent = reinterpret_cast<void* (*)(void*, void*, bool)>(static_cast<uintptr_t>(oGp));
+        } else {
+            LOGW("[PlayerSize] UnityEngine.Component class not found");
+        }
+    }
+
+    // 3. UnityEngine.Transform: get_localScale_Injected(out Vector3) & set_localScale_Injected(ref Vector3)
+    {
+        auto C = new LoadClass(OBFUSCATE("UnityEngine"), OBFUSCATE("Transform"));
+        if (C && C->thisclass) {
+            DWORD oGet = C->GetMethodOffsetByName(OBFUSCATE("get_localScale_Injected"), 1);
+            DWORD oSet = C->GetMethodOffsetByName(OBFUSCATE("set_localScale_Injected"), 1);
+            if (oGet) fn_Transform_get_localScale_Injected = reinterpret_cast<void (*)(void*, NativeVec3*)>(static_cast<uintptr_t>(oGet));
+            else LOGW("[PlayerSize] Transform.get_localScale_Injected not found");
+            if (oSet) fn_Transform_set_localScale_Injected = reinterpret_cast<void (*)(void*, const NativeVec3*)>(static_cast<uintptr_t>(oSet));
+            else LOGW("[PlayerSize] Transform.set_localScale_Injected not found");
+        } else {
+            LOGW("[PlayerSize] UnityEngine.Transform class not found");
+        }
+    }
+
+    if (!fn_Component_get_transform || !fn_Transform_get_localScale_Injected || !fn_Transform_set_localScale_Injected) {
+        LOGE("[PlayerSize] Core Transform APIs missing, skipping Player Size hooks");
+        return;
+    }
+
+    // 4. SYBO.Subway.CharacterInfo helpers + System.Type + OnDestroy
+    {
+        auto C = new LoadClass(OBFUSCATE("SYBO.Subway"), OBFUSCATE("CharacterInfo"));
+        if (C && C->thisclass) {
+            g_Off_CI_IsAssigned = C->GetFieldOffset(OBFUSCATE("_isCharacterIdAssigned"));
+            DWORD oMain = C->GetMethodOffsetByName(OBFUSCATE("get_IsMainCharacter"), 0);
+            DWORD oMot  = C->GetMethodOffsetByName(OBFUSCATE("get_Motor"), 0);
+            DWORD oGfx  = C->GetMethodOffsetByName(OBFUSCATE("get_Graphics"), 0);
+            DWORD oDst  = C->GetMethodOffsetByName(OBFUSCATE("OnDestroy"), 0);
+            if (oMain) fn_CI_get_IsMainCharacter = reinterpret_cast<bool (*)(void*)>(static_cast<uintptr_t>(oMain));
+            if (oMot)  fn_CI_get_Motor           = reinterpret_cast<void* (*)(void*)>(static_cast<uintptr_t>(oMot));
+            if (oGfx)  fn_CI_get_Graphics        = reinterpret_cast<void* (*)(void*)>(static_cast<uintptr_t>(oGfx));
+            if (oDst)  HOOK_CHECK("CharacterInfo", "OnDestroy", oDst, (void*)new_CI_OnDestroy, old_CI_OnDestroy);
+
+            void* h = dlopen(OBFUSCATE("libil2cpp.so"), 4);
+            if (h && C->thisclass->byval_arg) {
+                using type_get_obj_t = void* (*)(const Il2CppType1*);
+                auto fn_type_get_obj = reinterpret_cast<type_get_obj_t>(dlsym(h, OBFUSCATE("il2cpp_type_get_object")));
+                if (fn_type_get_obj) {
+                    g_CharacterInfoSystemType = fn_type_get_obj(C->thisclass->byval_arg);
+                }
+            }
+        } else {
+            LOGW("[PlayerSize] SYBO.Subway.CharacterInfo class not found");
+        }
+    }
+
+    // 5. SYBO.Subway.Systems.MainCharacterSystem: Setup, RegisterCharacter, RemoveCharacter, get_MainCharacter
+    {
+        auto C = new LoadClass(OBFUSCATE("SYBO.Subway.Systems"), OBFUSCATE("MainCharacterSystem"));
+        if (C && C->thisclass) {
+            DWORD oGet = C->GetMethodOffsetByName(OBFUSCATE("get_MainCharacter"), 0);
+            DWORD oSet = C->GetMethodOffsetByName(OBFUSCATE("Setup"), 0);
+            DWORD oReg = C->GetMethodOffsetByName(OBFUSCATE("RegisterCharacter"), 2);
+            DWORD oRem = C->GetMethodOffsetByName(OBFUSCATE("RemoveCharacter"), 1);
+            if (oGet) fn_MCS_get_MainCharacter = reinterpret_cast<void* (*)(void*)>(static_cast<uintptr_t>(oGet));
+            if (oSet) HOOK_CHECK("MainCharacterSystem", "Setup", oSet, (void*)new_MCS_Setup, old_MCS_Setup);
+            if (oReg) HOOK_CHECK("MainCharacterSystem", "RegisterCharacter", oReg, (void*)new_MCS_RegisterCharacter, old_MCS_RegisterCharacter);
+            if (oRem) HOOK_CHECK("MainCharacterSystem", "RemoveCharacter", oRem, (void*)new_MCS_RemoveCharacter, old_MCS_RemoveCharacter);
+        } else {
+            LOGW("[PlayerSize] SYBO.Subway.Systems.MainCharacterSystem class not found");
+        }
+    }
+
+    // 6. SYBO.Subway.CharacterGraphicsController: _info, get_ModelGraphics, lifecycle hooks
+    {
+        auto C = new LoadClass(OBFUSCATE("SYBO.Subway"), OBFUSCATE("CharacterGraphicsController"));
+        if (C && C->thisclass) {
+            g_Off_CGC_Info = C->GetFieldOffset(OBFUSCATE("_info"));
+            DWORD oMod = C->GetMethodOffsetByName(OBFUSCATE("get_ModelGraphics"), 0);
+            DWORD oRep = C->GetMethodOffsetByName(OBFUSCATE("ReparentGraphics"), 0);
+            DWORD oAss = C->GetMethodOffsetByName(OBFUSCATE("AssignCharacterOutfit"), 2);
+            DWORD oStr = C->GetMethodOffsetByName(OBFUSCATE("OnStartRunTransition"), 0);
+            DWORD oRev = C->GetMethodOffsetByName(OBFUSCATE("OnRevive"), 0);
+            if (oMod) fn_CGC_get_ModelGraphics = reinterpret_cast<void* (*)(void*)>(static_cast<uintptr_t>(oMod));
+            if (oRep) HOOK_CHECK("CharacterGraphicsController", "ReparentGraphics", oRep, (void*)new_CGC_ReparentGraphics, old_CGC_ReparentGraphics);
+            if (oAss) HOOK_CHECK("CharacterGraphicsController", "AssignCharacterOutfit", oAss, (void*)new_CGC_AssignCharacterOutfit, old_CGC_AssignCharacterOutfit);
+            if (oStr) HOOK_CHECK("CharacterGraphicsController", "OnStartRunTransition", oStr, (void*)new_CGC_OnStartRunTransition, old_CGC_OnStartRunTransition);
+            if (oRev) HOOK_CHECK("CharacterGraphicsController", "OnRevive", oRev, (void*)new_CGC_OnRevive, old_CGC_OnRevive);
+        } else {
+            LOGW("[PlayerSize] SYBO.Subway.CharacterGraphicsController class not found");
+        }
+    }
+
+    // 7. SYBO.Subway.CharacterGraphics: per-frame Update hook (covers lobby idle + paused + active runs)
+    {
+        auto C = new LoadClass(OBFUSCATE("SYBO.Subway"), OBFUSCATE("CharacterGraphics"));
+        if (C && C->thisclass) {
+            DWORD oUpd = C->GetMethodOffsetByName(OBFUSCATE("Update"), 0);
+            if (oUpd) HOOK_CHECK("CharacterGraphics", "Update", oUpd, (void*)new_CG_Update, old_CG_Update);
+        } else {
+            LOGW("[PlayerSize] SYBO.Subway.CharacterGraphics class not found");
+        }
+    }
+}
+
 void* hack_thread(void*) {
     g_BootStep = 3;
     while (!isLibraryLoaded(LIB)) sleep(1);
@@ -884,6 +1333,7 @@ void* hack_thread(void*) {
     g_BootStep = 9;  installPhase4(); usleep(500*1000);
     g_BootStep = 10; installPhase5(); usleep(500*1000);
     g_BootStep = 11; installPhase6(); usleep(500*1000);
+    g_BootStep = 12; installPhase7(); usleep(200*1000);
 
     if (!SecurityGuard::isReadyForHooks()) {
         resetAllFeaturesOnLockdown();
@@ -944,6 +1394,7 @@ jobjectArray GetFeatureList(JNIEnv* env, jobject) {
         OBFUSCATE("133_Toggle_Freeze Player"),
         OBFUSCATE("134_SeekBar_Air Jump_0_200"),
         OBFUSCATE("160_SeekBar_Player Speed_0_200"),
+        OBFUSCATE("162_SeekBar_Player Size_50_200_100"),
 
         // ===== 5. POWER =====
         OBFUSCATE("Category_Power"),
@@ -1021,6 +1472,7 @@ void Changes(JNIEnv* env, jclass, jobject ctx, jint featNum, jstring, jint value
         case 154: g_ReviveReward.store(boolean);         break;
         case 160: g_CharacterSpeed.store(value);         break;
         case 161: g_CameraMode.store(value);             break;
+        case 162: g_PlayerSizePercent.store(clampPlayerSizePercent(value)); break;
         case 119: g_ChamsEnabled = boolean;     break;
         case 125: setColorPreset(value);        break;
         case 126: setShaderPreset(value);       break;
@@ -1118,6 +1570,7 @@ void Changes(JNIEnv* env, jclass, jobject ctx, jint featNum, jstring, jint value
             g_NoImpact.store(false); g_NoGravity.store(false);
             g_FreezeCharacter.store(false);
             g_CharacterSpeed.store(0); g_AirJumpHeight.store(0);
+            g_PlayerSizePercent.store(100);
             g_CameraMode.store(0);
             g_NoWall.store(false); g_HideJetpack.store(false);
             g_HidePogostick.store(false); g_HideMagnet.store(false);

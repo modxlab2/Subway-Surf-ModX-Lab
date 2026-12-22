@@ -27,7 +27,6 @@
             android:name="com.android.support.Launcher"
             android:enabled="true"
             android:exported="false"
-            android:stopWithTask="true" />
-        <!-- stopWithTask="true" is to prevent game crashing after closing from task manager -->
+            android:stopWithTask="false" />
     </application>
 </manifest>

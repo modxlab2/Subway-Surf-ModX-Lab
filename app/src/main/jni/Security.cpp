@@ -103,6 +103,7 @@ static std::string g_ActiveDeviceId;
 static std::string g_ActiveNonce;
 
 static std::atomic<bool> g_WatchdogStarted{false};
+static std::atomic<bool> g_HostInBackground{false};
 static std::atomic<SecurityGuard::LockdownCallback> g_LockdownCb{nullptr};
 
 static int64_t monotonicMs() {
@@ -1295,7 +1296,8 @@ static bool verifyTokenInternal(const std::string& token,
                                 const std::string& expectedNonce,
                                 int64_t* outExpiryMs,
                                 int64_t* outSessionTtlMs,
-                                bool checkActiveMonoDeadline) {
+                                bool checkActiveMonoDeadline,
+                                bool checkShortSession = true) {
     if (token.empty() || expectedUser.empty() || expectedDevice.empty() || expectedNonce.empty()) {
         return false;
     }
@@ -1406,18 +1408,20 @@ static bool verifyTokenInternal(const std::string& token,
     if (rawTtlMs > 1800000LL) rawTtlMs = 1800000LL;
     int64_t sessionTtlWithGrace = rawTtlMs + 600000LL;
 
-    // If wall-clock is reasonably synced with server time, also reject wall-stale short tokens
-    int64_t clockSkewMs = nowWallMs - parsedIat;
-    if (clockSkewMs > -600000LL && clockSkewMs < 86400000LL && nowWallMs > (parsedSe + 600000LL)) {
-        SEC_DIAG_LOG(204, "Short session token expired (wall clock)");
-        return false;
-    }
-
-    if (checkActiveMonoDeadline) {
-        int64_t monoDeadline = g_SessionMonoDeadlineMs.load(std::memory_order_acquire);
-        if (monoDeadline <= 0 || monotonicMs() > monoDeadline) {
-            SEC_DIAG_LOG(204, "Short session token expired (monotonic TTL)");
+    if (checkShortSession) {
+        // If wall-clock is reasonably synced with server time, also reject wall-stale short tokens
+        int64_t clockSkewMs = nowWallMs - parsedIat;
+        if (clockSkewMs > -600000LL && clockSkewMs < 86400000LL && nowWallMs > (parsedSe + 600000LL)) {
+            SEC_DIAG_LOG(204, "Short session token expired (wall clock)");
             return false;
+        }
+
+        if (checkActiveMonoDeadline) {
+            int64_t monoDeadline = g_SessionMonoDeadlineMs.load(std::memory_order_acquire);
+            if (monoDeadline <= 0 || monotonicMs() > monoDeadline) {
+                SEC_DIAG_LOG(204, "Short session token expired (monotonic TTL)");
+                return false;
+            }
         }
     }
 
@@ -1430,11 +1434,21 @@ static bool verifyTokenInternal(const std::string& token,
 // Background Watchdog Thread (periodic re-verification)
 // ================================================================
 static void* watchdog_thread(void*) {
+    int failStreak = 0;
     while (true) {
         sleep(25);
         if (!SecurityGuard::periodicReverify()) {
-            triggerLockdown(true);
-            return nullptr;
+            if (!isEnvironmentSafe()) {
+                triggerLockdown(true);
+                return nullptr;
+            }
+            failStreak++;
+            if (failStreak >= 3) {
+                triggerLockdown(true);
+                return nullptr;
+            }
+        } else {
+            failStreak = 0;
         }
     }
     return nullptr;
@@ -1733,7 +1747,8 @@ bool isReadyForHooks() {
         triggerLockdown(true);
         return false;
     }
-    if (!verifyTokenInternal(tok, usr, dev, nonce, nullptr, nullptr, true)) {
+    bool checkShort = !g_HostInBackground.load(std::memory_order_acquire);
+    if (!verifyTokenInternal(tok, usr, dev, nonce, nullptr, nullptr, checkShort, checkShort)) {
         return false;
     }
     return true;
@@ -1775,7 +1790,8 @@ bool periodicReverify() {
         }
     }
 
-    if (tokActive && !verifyTokenInternal(tok, usr, dev, nonce, nullptr, nullptr, true)) {
+    bool checkShort = !g_HostInBackground.load(std::memory_order_acquire);
+    if (tokActive && !verifyTokenInternal(tok, usr, dev, nonce, nullptr, nullptr, checkShort, checkShort)) {
         return false;
     }
     return true;
@@ -1908,4 +1924,9 @@ Java_com_android_support_SecurityNative_getAppwriteProjectId(JNIEnv* env, jclass
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_android_support_SecurityNative_getVerifyLoginFunctionId(JNIEnv* env, jclass) {
     return env->NewStringUTF(OBF_STR("6b005c0f000b971d589f"));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_android_support_SecurityNative_setHostBackgroundedNative(JNIEnv*, jclass, jboolean inBackground) {
+    g_HostInBackground.store(inBackground == JNI_TRUE, std::memory_order_release);
 }

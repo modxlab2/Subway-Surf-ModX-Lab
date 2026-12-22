@@ -159,6 +159,156 @@ public class Preferences {
     }
 
     // ================================================================
+    // Dedicated Menu UI State Persistence (position, size, collapsed/expanded, tab)
+    // Stored separately from FeatureStateStore so feature save toggle & self-tests stay untouched.
+    // ================================================================
+    private static final String UI_STATE_PREFS = "modx_menu_ui_state";
+    private static final String KEY_UI_WIN_X = "win_x";
+    private static final String KEY_UI_WIN_Y = "win_y";
+    private static final String KEY_UI_HAS_POS = "has_win_pos";
+    private static final String KEY_UI_WIN_W = "win_w";
+    private static final String KEY_UI_WIN_H = "win_h";
+    private static final String KEY_UI_USER_RESIZED = "user_resized";
+    private static final String KEY_UI_HAS_EXPANDED = "has_menu_expanded";
+    private static final String KEY_UI_EXPANDED = "menu_expanded";
+    private static final String KEY_UI_ICON_HIDDEN = "icon_hidden";
+    private static final String KEY_UI_SELECTED_TAB = "selected_tab";
+
+    private static SharedPreferences getUiStatePrefs(Context ctx) {
+        Context target = (ctx != null) ? ctx.getApplicationContext() : (context != null ? context.getApplicationContext() : null);
+        if (target == null) target = ctx != null ? ctx : context;
+        if (target == null) return null;
+        return target.getSharedPreferences(UI_STATE_PREFS, Context.MODE_PRIVATE);
+    }
+
+    public static boolean hasSavedMenuPosition(Context ctx) {
+        SharedPreferences sp = getUiStatePrefs(ctx);
+        return sp != null && sp.getBoolean(KEY_UI_HAS_POS, false);
+    }
+
+    public static int getSavedMenuX(Context ctx, int defX) {
+        SharedPreferences sp = getUiStatePrefs(ctx);
+        return (sp != null) ? sp.getInt(KEY_UI_WIN_X, defX) : defX;
+    }
+
+    public static int getSavedMenuY(Context ctx, int defY) {
+        SharedPreferences sp = getUiStatePrefs(ctx);
+        return (sp != null) ? sp.getInt(KEY_UI_WIN_Y, defY) : defY;
+    }
+
+    public static void setSavedMenuPosition(Context ctx, int x, int y) {
+        SharedPreferences sp = getUiStatePrefs(ctx);
+        if (sp == null) return;
+        sp.edit()
+                .putInt(KEY_UI_WIN_X, x)
+                .putInt(KEY_UI_WIN_Y, y)
+                .putBoolean(KEY_UI_HAS_POS, true)
+                .apply();
+    }
+
+    public static int getSavedMenuWidth(Context ctx, int defW) {
+        SharedPreferences sp = getUiStatePrefs(ctx);
+        return (sp != null) ? sp.getInt(KEY_UI_WIN_W, defW) : defW;
+    }
+
+    public static int getSavedMenuHeight(Context ctx, int defH) {
+        SharedPreferences sp = getUiStatePrefs(ctx);
+        return (sp != null) ? sp.getInt(KEY_UI_WIN_H, defH) : defH;
+    }
+
+    public static boolean isSavedMenuUserResized(Context ctx) {
+        SharedPreferences sp = getUiStatePrefs(ctx);
+        return sp != null && sp.getBoolean(KEY_UI_USER_RESIZED, false);
+    }
+
+    public static void setSavedMenuSize(Context ctx, int w, int h, boolean userResized) {
+        SharedPreferences sp = getUiStatePrefs(ctx);
+        if (sp == null) return;
+        sp.edit()
+                .putInt(KEY_UI_WIN_W, w)
+                .putInt(KEY_UI_WIN_H, h)
+                .putBoolean(KEY_UI_USER_RESIZED, userResized)
+                .apply();
+    }
+
+    public static void clearSavedMenuSize(Context ctx) {
+        SharedPreferences sp = getUiStatePrefs(ctx);
+        if (sp == null) return;
+        sp.edit()
+                .remove(KEY_UI_WIN_W)
+                .remove(KEY_UI_WIN_H)
+                .putBoolean(KEY_UI_USER_RESIZED, false)
+                .apply();
+    }
+
+    public static boolean hasSavedMenuExpanded(Context ctx) {
+        SharedPreferences sp = getUiStatePrefs(ctx);
+        return sp != null && sp.getBoolean(KEY_UI_HAS_EXPANDED, false);
+    }
+
+    public static boolean isSavedMenuExpanded(Context ctx) {
+        SharedPreferences sp = getUiStatePrefs(ctx);
+        return sp != null && sp.getBoolean(KEY_UI_EXPANDED, false);
+    }
+
+    public static boolean isSavedIconHidden(Context ctx) {
+        SharedPreferences sp = getUiStatePrefs(ctx);
+        return sp != null && sp.getBoolean(KEY_UI_ICON_HIDDEN, false);
+    }
+
+    public static void setSavedMenuExpanded(Context ctx, boolean expanded, boolean iconHidden) {
+        SharedPreferences sp = getUiStatePrefs(ctx);
+        if (sp == null) return;
+        sp.edit()
+                .putBoolean(KEY_UI_HAS_EXPANDED, true)
+                .putBoolean(KEY_UI_EXPANDED, expanded)
+                .putBoolean(KEY_UI_ICON_HIDDEN, !expanded && iconHidden)
+                .apply();
+    }
+
+    public static String getSavedSelectedTab(Context ctx) {
+        SharedPreferences sp = getUiStatePrefs(ctx);
+        return (sp != null) ? sp.getString(KEY_UI_SELECTED_TAB, "") : "";
+    }
+
+    public static void setSavedSelectedTab(Context ctx, String tabName) {
+        SharedPreferences sp = getUiStatePrefs(ctx);
+        if (sp == null || tabName == null) return;
+        sp.edit().putString(KEY_UI_SELECTED_TAB, tabName).apply();
+    }
+
+    public static void saveMenuUiState(Context ctx,
+                                       int x, int y, boolean hasPos,
+                                       int w, int h, boolean userResized,
+                                       boolean expanded, boolean iconHidden,
+                                       String selectedTab, boolean syncCommit) {
+        SharedPreferences sp = getUiStatePrefs(ctx);
+        if (sp == null) return;
+        SharedPreferences.Editor ed = sp.edit();
+        if (hasPos) {
+            ed.putInt(KEY_UI_WIN_X, x);
+            ed.putInt(KEY_UI_WIN_Y, y);
+            ed.putBoolean(KEY_UI_HAS_POS, true);
+        }
+        if (userResized && w > 0 && h > 0) {
+            ed.putInt(KEY_UI_WIN_W, w);
+            ed.putInt(KEY_UI_WIN_H, h);
+            ed.putBoolean(KEY_UI_USER_RESIZED, true);
+        }
+        ed.putBoolean(KEY_UI_HAS_EXPANDED, true);
+        ed.putBoolean(KEY_UI_EXPANDED, expanded);
+        ed.putBoolean(KEY_UI_ICON_HIDDEN, !expanded && iconHidden);
+        if (selectedTab != null && !selectedTab.isEmpty()) {
+            ed.putString(KEY_UI_SELECTED_TAB, selectedTab);
+        }
+        if (syncCommit) {
+            ed.commit();
+        } else {
+            ed.apply();
+        }
+    }
+
+    // ================================================================
     // Side-effect-free UI initial reads (NEVER invoke native Changes)
     // ================================================================
     public static boolean readInitialBool(String featureName, int featureNum, boolean defaultVal) {

@@ -120,5 +120,14 @@ public final class SecurityNative {
     public static native String getAppwriteProjectId();
     public static native String getVerifyLoginFunctionId();
 
+    public static void setHostBackgrounded(boolean inBackground) {
+        if (sLoadError != null) return;
+        try {
+            setHostBackgroundedNative(inBackground);
+        } catch (Throwable ignored) { }
+    }
+
+    private static native void setHostBackgroundedNative(boolean inBackground);
+
     private SecurityNative() { }
 }

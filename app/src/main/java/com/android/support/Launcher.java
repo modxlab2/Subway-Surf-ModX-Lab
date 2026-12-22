@@ -1,33 +1,128 @@
 package com.android.support;
 
-import android.app.ActivityManager;
+import android.app.Activity;
+import android.app.Application;
 import android.app.Service;
 import android.content.Intent;
-import android.os.Handler;
+import android.content.res.Configuration;
+import android.os.Bundle;
 import android.os.IBinder;
-import android.view.View;
+
+import java.util.Collections;
+import java.util.Set;
+import java.util.WeakHashMap;
 
 public class Launcher extends Service {
 
     Menu menu;
+    private Application.ActivityLifecycleCallbacks lifecycleCallbacks;
+    private boolean hostBackgrounded = false;
+    private final Set<Activity> startedActivities =
+            Collections.newSetFromMap(new WeakHashMap<Activity, Boolean>());
 
-    //When this Class is called the code in this function will be executed
-    @Override
-    public void onCreate() {
-        super.onCreate();
-
+    private void ensureMenuInitialized() {
+        if (menu != null && !menu.isDestroyed()) {
+            menu.ensureAttachedAndVisible();
+            return;
+        }
         menu = new Menu(this);
         menu.SetWindowManagerWindowService();
         menu.ShowMenu();
+    }
 
-        //Create a handler for this Class
-        final Handler handler = new Handler();
-        handler.post(new Runnable() {
-            public void run() {
-               Thread();
-                handler.postDelayed(this, 1000);
+    private void dispatchForegroundResumed(boolean wasEmpty) {
+        if (!wasEmpty && !hostBackgrounded) {
+            return;
+        }
+        hostBackgrounded = false;
+        if (menu != null && !menu.isDestroyed()) {
+            menu.onHostForegroundResumed();
+        }
+    }
+
+    private void dispatchBackgrounded() {
+        if (hostBackgrounded) return;
+        hostBackgrounded = true;
+        if (menu != null && !menu.isDestroyed()) {
+            menu.onHostBackgrounded();
+        }
+    }
+
+    private void registerActivityLifecycleHooks() {
+        if (lifecycleCallbacks != null) return;
+        Application app = getApplication();
+        if (app == null) return;
+        lifecycleCallbacks = new Application.ActivityLifecycleCallbacks() {
+            @Override
+            public void onActivityCreated(Activity activity, Bundle savedInstanceState) { }
+
+            @Override
+            public void onActivityStarted(Activity activity) {
+                boolean wasEmpty = startedActivities.isEmpty();
+                if (activity != null) {
+                    startedActivities.add(activity);
+                }
+                dispatchForegroundResumed(wasEmpty);
             }
-        });
+
+            @Override
+            public void onActivityResumed(Activity activity) {
+                boolean wasEmpty = startedActivities.isEmpty();
+                if (activity != null) {
+                    startedActivities.add(activity);
+                }
+                dispatchForegroundResumed(wasEmpty);
+            }
+
+            @Override
+            public void onActivityPaused(Activity activity) { }
+
+            @Override
+            public void onActivityStopped(Activity activity) {
+                if (activity != null) {
+                    startedActivities.remove(activity);
+                }
+                if (startedActivities.isEmpty()) {
+                    dispatchBackgrounded();
+                }
+            }
+
+            @Override
+            public void onActivitySaveInstanceState(Activity activity, Bundle outState) { }
+
+            @Override
+            public void onActivityDestroyed(Activity activity) {
+                if (activity != null) {
+                    startedActivities.remove(activity);
+                }
+            }
+        };
+        app.registerActivityLifecycleCallbacks(lifecycleCallbacks);
+    }
+
+    private void unregisterActivityLifecycleHooks() {
+        if (lifecycleCallbacks == null) return;
+        Application app = getApplication();
+        if (app != null) {
+            try {
+                app.unregisterActivityLifecycleCallbacks(lifecycleCallbacks);
+            } catch (Exception ignored) { }
+        }
+        lifecycleCallbacks = null;
+        startedActivities.clear();
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        ensureMenuInitialized();
+        registerActivityLifecycleHooks();
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        ensureMenuInitialized();
+        return Service.START_STICKY;
     }
 
     @Override
@@ -35,47 +130,42 @@ public class Launcher extends Service {
         return null;
     }
 
-    //Check if we are still in the game. If now our menu and menu button will dissapear
-    private boolean isNotInGame() {
-        ActivityManager.RunningAppProcessInfo runningAppProcessInfo = new ActivityManager.RunningAppProcessInfo();
-        ActivityManager.getMyMemoryState(runningAppProcessInfo);
-        return runningAppProcessInfo.importance != 100;
-    }
-
-    private int lastMenuVisibility = -1;
-
-    private void Thread() {
-        if (menu == null) return;
-        int desired = isNotInGame() ? View.INVISIBLE : View.VISIBLE;
-        if (desired != lastMenuVisibility) {
-            lastMenuVisibility = desired;
-            menu.setVisibility(desired);
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= TRIM_MEMORY_UI_HIDDEN) {
+            dispatchBackgrounded();
         }
     }
 
-    //Destroy our View
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (menu != null && !menu.isDestroyed()) {
+            menu.onHostConfigurationChanged();
+        }
+    }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        super.onTaskRemoved(rootIntent);
+        if (menu != null) {
+            menu.saveMenuUiState(true);
+        }
+        Preferences.flush("launcher_onTaskRemoved");
+    }
+
+    @Override
     public void onDestroy() {
-        super.onDestroy();
+        unregisterActivityLifecycleHooks();
+        if (menu != null) {
+            menu.saveMenuUiState(true);
+        }
         Preferences.flush("launcher_onDestroy");
         if (menu != null) {
             menu.onDestroy();
+            menu = null;
         }
-    }
-
-    //Same as above so it wont crash in the background and therefore use alot of Battery life
-    public void onTaskRemoved(Intent intent) {
-        super.onTaskRemoved(intent);
-        Preferences.flush("launcher_onTaskRemoved");
-        try {
-            Thread.sleep(100);
-        } catch (InterruptedException e) {
-            e.printStackTrace();
-        }
-        stopSelf();
-    }
-
-    //Override our Start Command so the Service doesnt try to recreate itself when the App is closed
-    public int onStartCommand(Intent intent, int i, int i2) {
-        return Service.START_NOT_STICKY;
+        super.onDestroy();
     }
 }

@@ -120,6 +120,12 @@ public class TitanicTextView extends TextView {
     }
 
     @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        createShader();
+    }
+
+    @Override
     protected void onDetachedFromWindow() {
         getPaint().setShader(null);
         shader = null;
