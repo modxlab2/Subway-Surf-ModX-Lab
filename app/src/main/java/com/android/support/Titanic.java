@@ -130,7 +130,15 @@ public class Titanic {
             running.cancel();
         }
         if (boundView != null) {
+            boundView.setAnimationSetupCallback(null);
             boundView.setSinking(false);
         }
+    }
+
+    public void release() {
+        paused = true;
+        cancel();
+        animatorListener = null;
+        boundView = null;
     }
 }

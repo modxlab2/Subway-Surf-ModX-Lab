@@ -61,7 +61,7 @@ public class TitanicTextView extends TextView {
 
     public void setMaskX(float maskX) {
         this.maskX = maskX;
-        if (sinking) {
+        if (sinking && getVisibility() == VISIBLE) {
             invalidate();
         }
     }
@@ -72,7 +72,7 @@ public class TitanicTextView extends TextView {
 
     public void setMaskY(float maskY) {
         this.maskY = maskY;
-        if (sinking) {
+        if (sinking && getVisibility() == VISIBLE) {
             invalidate();
         }
     }
@@ -127,6 +127,11 @@ public class TitanicTextView extends TextView {
 
     @Override
     protected void onDetachedFromWindow() {
+        releaseShader();
+        super.onDetachedFromWindow();
+    }
+
+    private void releaseShader() {
         getPaint().setShader(null);
         shader = null;
         if (waveBitmap != null && !waveBitmap.isRecycled()) {
@@ -134,12 +139,21 @@ public class TitanicTextView extends TextView {
         }
         waveBitmap = null;
         lastShaderHeight = -1;
-        super.onDetachedFromWindow();
+    }
+
+    public void release() {
+        sinking = false;
+        setUp = false;
+        animationSetupCallback = null;
+        releaseShader();
     }
 
     private void createShader() {
         int textColor = getCurrentTextColor();
         int h = getHeight();
+        if (h <= 0) {
+            return;
+        }
         offsetY = (h - WAVE_HEIGHT) / 2f;
 
         if (shader != null && textColor == lastShaderColor && h == lastShaderHeight) {

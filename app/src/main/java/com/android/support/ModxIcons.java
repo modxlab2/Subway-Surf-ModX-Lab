@@ -261,7 +261,10 @@ public final class ModxIcons {
     }
 
     public static Drawable tabIconFor(Context ctx, String name, int color, int sizeDp) {
-        int px = ModxTheme.dp(ctx, sizeDp);
+        return tabIconForPx(name, color, ModxTheme.dp(ctx, sizeDp));
+    }
+
+    public static Drawable tabIconForPx(String name, int color, int px) {
         String n = name == null ? "" : name.toLowerCase(java.util.Locale.US);
         if (n.contains("main"))                          return home(color, px);
         if (n.contains("shop") || n.contains("cart"))    return shoppingBag(color, px);

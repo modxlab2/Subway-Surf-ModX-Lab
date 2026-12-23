@@ -259,6 +259,11 @@ public class Menu {
     private ImageView mFocusPillHideIcon = null;
     private View mFocusPillHideProgress = null;
     private FocusTopFadeView mFocusTopFade = null;
+    private FrameLayout mFocusLogoBox = null;
+    private TitanicTextView mFocusLogoView = null;
+    private Titanic mFocusLogoTitanic = null;
+    private Typeface mFocusLogoTypeface = null;
+    private boolean mFocusLogoTypefaceLoaded = false;
     private MultiTouchDelegate mFocusPillTouchDelegate = null;
     private int mLastAppliedFocusTopInset = -1;
     private final Rect mFocusPillTmpRect = new Rect();
@@ -895,17 +900,20 @@ Preferences.init(context);
         sbScroll.setAccentColor(COLOR_ACCENT);
         sbScroll.setClipChildren(false);
         sbScroll.setClipToPadding(false);
+        sbScroll.setSmoothScrollingEnabled(true);
         sbScroll.setVerticalFadingEdgeEnabled(true);
-        sbScroll.setFadingEdgeLength(dp(6));
+        sbScroll.setFadingEdgeLength(ModxTheme.dp(context, ModxTheme.RAIL_FADE_DP));
         sbScroll.setVisibility(View.GONE);
         sidebarScroll = sbScroll;
 
         sidebarLayout = new LinearLayout(context);
         sidebarLayout.setOrientation(LinearLayout.VERTICAL);
-        sidebarLayout.setPadding(dp(6), dp(6), dp(6), dp(14));
+        int initRailPadH = ModxTheme.dp(context, ModxTheme.RAIL_PAD_H_DP);
+        int initRailPadV = ModxTheme.dp(context, ModxTheme.RAIL_PAD_V_DP);
+        sidebarLayout.setPadding(initRailPadH, initRailPadV, initRailPadH, initRailPadV);
         sidebarLayout.setClipChildren(false);
         sidebarLayout.setClipToPadding(false);
-        sidebarScroll.addView(sidebarLayout);
+        sidebarScroll.addView(sidebarLayout, new FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
         sidebarFrame.addView(sidebarScroll);
 
         contentStage = new ContentStageFrameLayout(context);
@@ -1356,23 +1364,39 @@ Preferences.init(context);
     private int screenH() { return displayMetrics().heightPixels; }
 
     private void updateHeaderWaveState() {
-        if (mTitleTitanic == null || !(mTitleView instanceof TitanicTextView)) return;
-        TitanicTextView tv = (TitanicTextView) mTitleView;
-        boolean regularSize = (currentTokens == null || currentTokens.sizeClass == ModxTheme.SizeClass.REGULAR);
-        boolean shouldRun = !stopChecking
+        boolean baseActive = !stopChecking
                 && !hostInBackground
                 && isLoggedIn
-                && !focusMode
                 && rootFrame != null && rootFrame.getVisibility() == View.VISIBLE
-                && menuFrame != null && menuFrame.getVisibility() == View.VISIBLE
-                && regularSize;
-        if (shouldRun) {
-            mTitleTitanic.setPaused(false);
-            if (!mTitleTitanic.isRunning()) {
-                mTitleTitanic.start(tv);
+                && menuFrame != null && menuFrame.getVisibility() == View.VISIBLE;
+
+        if (mTitleTitanic != null && mTitleView instanceof TitanicTextView) {
+            TitanicTextView tv = (TitanicTextView) mTitleView;
+            boolean regularSize = (currentTokens == null || currentTokens.sizeClass == ModxTheme.SizeClass.REGULAR);
+            boolean shouldRunTitle = baseActive && !focusMode && regularSize;
+            if (shouldRunTitle) {
+                mTitleTitanic.setPaused(false);
+                if (!mTitleTitanic.isRunning()) {
+                    mTitleTitanic.start(tv);
+                }
+            } else {
+                mTitleTitanic.setPaused(true);
             }
-        } else {
-            mTitleTitanic.setPaused(true);
+        }
+
+        if (mFocusLogoTitanic != null && mFocusLogoView != null) {
+            boolean shouldRunLogo = baseActive
+                    && focusMode
+                    && mFocusLogoBox != null
+                    && mFocusLogoBox.getVisibility() == View.VISIBLE;
+            if (shouldRunLogo) {
+                mFocusLogoTitanic.setPaused(false);
+                if (!mFocusLogoTitanic.isRunning()) {
+                    mFocusLogoTitanic.start(mFocusLogoView);
+                }
+            } else {
+                mFocusLogoTitanic.setPaused(true);
+            }
         }
     }
 
@@ -1435,6 +1459,9 @@ Preferences.init(context);
         Preferences.flush("menu_collapse");
         if (mTitleTitanic != null) {
             mTitleTitanic.setPaused(true);
+        }
+        if (mFocusLogoTitanic != null) {
+            mFocusLogoTitanic.setPaused(true);
         }
         if (activeLoginHelper != null) {
             activeLoginHelper.onHostVisibilityChanged(false);
@@ -2025,7 +2052,8 @@ Preferences.init(context);
 
     private static class TabHolder {
         String name;
-        LinearLayout root;
+        FrameLayout root;
+        LinearLayout contentRow;
         View indicator;
         ImageView icon;
         Drawable iconDrawable;
@@ -2215,9 +2243,9 @@ Preferences.init(context);
 
     private int effectiveSidebarWidthPx(ModxTheme.MenuScaleTokens tokens) {
         if (!isLoggedIn) return 0;
-        if (tokens == null) return dp(96);
+        if (tokens == null) return ModxTheme.dp(getContext, ModxTheme.RAIL_WIDTH_DP);
         if (focusMode) {
-            return (tokens.sizeClass == ModxTheme.SizeClass.MINI) ? dp(40) : dp(44);
+            return tokens.railWidthPx;
         }
         return tokens.sidebarWidthPx;
     }
@@ -2494,22 +2522,53 @@ Preferences.init(context);
         applyTabMetrics(ensureScaleTokens());
     }
 
+    private void refreshTabVerticalSpacing(ModxTheme.MenuScaleTokens tokens) {
+        if (sidebarLayout == null || tokens == null) return;
+        int gapPx = tokens.railTabGapPx;
+        int lastVisibleIdx = -1;
+        int count = sidebarLayout.getChildCount();
+        for (int i = 0; i < count; i++) {
+            View c = sidebarLayout.getChildAt(i);
+            if (c != null && c.getVisibility() != View.GONE) {
+                lastVisibleIdx = i;
+            }
+        }
+        for (int i = 0; i < count; i++) {
+            View c = sidebarLayout.getChildAt(i);
+            if (c == null) continue;
+            ViewGroup.LayoutParams lpRaw = c.getLayoutParams();
+            if (lpRaw instanceof LinearLayout.LayoutParams) {
+                LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) lpRaw;
+                int desiredBottom = (i == lastVisibleIdx) ? 0 : gapPx;
+                if (lp.topMargin != 0 || lp.bottomMargin != desiredBottom
+                        || lp.leftMargin != 0 || lp.rightMargin != 0) {
+                    lp.setMargins(0, 0, 0, desiredBottom);
+                    c.setLayoutParams(lp);
+                }
+            }
+        }
+    }
+
     private void applyTabMetrics(ModxTheme.MenuScaleTokens tokens) {
         if (tokens == null) return;
         boolean iconOnlyGlobal = SHOW_TAB_ICONS && (tokens.sidebarIconOnly || (isLoggedIn && focusMode));
-        int effSidebarW = effectiveSidebarWidthPx(tokens);
-        int cellSize = Math.max(dp(24), effSidebarW - dp(8));
+        int labelGapPx = ModxTheme.dp(getContext, ModxTheme.TAB_LABEL_GAP_DP);
+
+        if (sidebarScroll != null) {
+            sidebarScroll.setSmoothScrollingEnabled(true);
+            sidebarScroll.setVerticalFadingEdgeEnabled(true);
+            sidebarScroll.setFadingEdgeLength(tokens.railFadePx);
+        }
 
         if (sidebarLayout != null) {
-            int sidePadH = iconOnlyGlobal ? dp(4) : dp(6);
-            int sidePadTop = dp(6);
-            int sidePadBot = (isLoggedIn && focusMode) ? dp(16) : dp(14);
+            int sidePadH = iconOnlyGlobal ? tokens.railPadHPx : tokens.tabPadHPx;
+            int sidePadV = tokens.railPadVPx;
             sidebarLayout.setGravity(iconOnlyGlobal ? Gravity.CENTER_HORIZONTAL : Gravity.NO_GRAVITY);
             if (sidebarLayout.getPaddingLeft() != sidePadH
-                    || sidebarLayout.getPaddingTop() != sidePadTop
+                    || sidebarLayout.getPaddingTop() != sidePadV
                     || sidebarLayout.getPaddingRight() != sidePadH
-                    || sidebarLayout.getPaddingBottom() != sidePadBot) {
-                sidebarLayout.setPadding(sidePadH, sidePadTop, sidePadH, sidePadBot);
+                    || sidebarLayout.getPaddingBottom() != sidePadV) {
+                sidebarLayout.setPadding(sidePadH, sidePadV, sidePadH, sidePadV);
             }
         }
 
@@ -2518,59 +2577,101 @@ Preferences.init(context);
             ViewGroup.LayoutParams rlpRaw = h.root.getLayoutParams();
             if (rlpRaw instanceof LinearLayout.LayoutParams) {
                 LinearLayout.LayoutParams rlp = (LinearLayout.LayoutParams) rlpRaw;
-                int targetW = iconOnly ? cellSize : MATCH_PARENT;
-                int targetH = iconOnly ? cellSize : WRAP_CONTENT;
+                int targetW = iconOnly ? tokens.railTargetPx : MATCH_PARENT;
+                int targetH = iconOnly ? tokens.railTargetPx : WRAP_CONTENT;
                 int targetGravity = iconOnly ? Gravity.CENTER_HORIZONTAL : Gravity.NO_GRAVITY;
                 if (rlp.width != targetW || rlp.height != targetH || rlp.gravity != targetGravity) {
                     rlp.width = targetW;
                     rlp.height = targetH;
                     rlp.gravity = targetGravity;
-                    rlp.setMargins(0, dp(2), 0, dp(2));
                     h.root.setLayoutParams(rlp);
                 }
             }
             h.root.setClipChildren(false);
             h.root.setClipToPadding(false);
-            h.root.setMinimumHeight(iconOnly ? cellSize : tokens.tabMinHeightPx);
-            h.root.setGravity(iconOnly ? Gravity.CENTER : Gravity.CENTER_VERTICAL);
-            if (iconOnly) {
-                h.root.setPadding(0, 0, 0, 0);
-            } else {
-                h.root.setPadding(tokens.tabPadHPx, tokens.tabPadVPx, tokens.tabPadHPx, tokens.tabPadVPx);
+            h.root.setMinimumWidth(iconOnly ? tokens.railTargetPx : 0);
+            h.root.setMinimumHeight(iconOnly ? tokens.railTargetPx : tokens.tabMinHeightPx);
+            h.root.setPadding(0, 0, 0, 0);
+
+            if (h.contentRow != null) {
+                ViewGroup.LayoutParams clpRaw = h.contentRow.getLayoutParams();
+                if (clpRaw instanceof FrameLayout.LayoutParams) {
+                    FrameLayout.LayoutParams clp = (FrameLayout.LayoutParams) clpRaw;
+                    int desiredCH = iconOnly ? MATCH_PARENT : WRAP_CONTENT;
+                    if (clp.width != MATCH_PARENT || clp.height != desiredCH || clp.gravity != Gravity.CENTER) {
+                        clp.width = MATCH_PARENT;
+                        clp.height = desiredCH;
+                        clp.gravity = Gravity.CENTER;
+                        h.contentRow.setLayoutParams(clp);
+                    }
+                }
+                h.contentRow.setGravity(iconOnly ? Gravity.CENTER : Gravity.CENTER_VERTICAL);
+                if (iconOnly) {
+                    h.contentRow.setPadding(0, 0, 0, 0);
+                } else {
+                    h.contentRow.setPadding(tokens.tabPadHPx, tokens.tabPadVPx, tokens.tabPadHPx, tokens.tabPadVPx);
+                }
             }
 
             if (h.indicator != null) {
-                if (iconOnly) {
-                    h.indicator.setVisibility(View.GONE);
-                } else {
-                    h.indicator.setVisibility(View.VISIBLE);
-                    ViewGroup.LayoutParams indLp = h.indicator.getLayoutParams();
-                    if (indLp instanceof LinearLayout.LayoutParams) {
-                        LinearLayout.LayoutParams l = (LinearLayout.LayoutParams) indLp;
-                        l.width = tokens.tabIndicatorWpx;
-                        l.height = tokens.tabIndicatorHpx;
-                        l.setMargins(0, 0, dp(6), 0);
-                        h.indicator.setLayoutParams(l);
-                        h.indicator.setPivotY(tokens.tabIndicatorHpx * 0.5f);
+                h.indicator.setVisibility(View.VISIBLE);
+                ViewGroup.LayoutParams indLpRaw = h.indicator.getLayoutParams();
+                if (indLpRaw instanceof FrameLayout.LayoutParams) {
+                    FrameLayout.LayoutParams indLp = (FrameLayout.LayoutParams) indLpRaw;
+                    int indW = iconOnly ? tokens.railIndicatorWpx : tokens.tabIndicatorWpx;
+                    int indH = iconOnly ? tokens.railIndicatorHpx : tokens.tabIndicatorHpx;
+                    if (indLp.width != indW || indLp.height != indH
+                            || indLp.gravity != (Gravity.LEFT | Gravity.CENTER_VERTICAL)
+                            || indLp.leftMargin != 0 || indLp.rightMargin != 0) {
+                        indLp.width = indW;
+                        indLp.height = indH;
+                        indLp.gravity = Gravity.LEFT | Gravity.CENTER_VERTICAL;
+                        indLp.setMargins(0, 0, 0, 0);
+                        h.indicator.setLayoutParams(indLp);
+                    }
+                    h.indicator.setPivotY(indH * 0.5f);
+                }
+            }
+
+            if (h.icon != null) {
+                int iconSizePx = iconOnly ? tokens.railIconPx : tokens.tabIconPx;
+                ViewGroup.LayoutParams ilpRaw = h.icon.getLayoutParams();
+                if (ilpRaw instanceof LinearLayout.LayoutParams) {
+                    LinearLayout.LayoutParams ilp = (LinearLayout.LayoutParams) ilpRaw;
+                    if (ilp.width != iconSizePx || ilp.height != iconSizePx
+                            || ilp.leftMargin != 0 || ilp.rightMargin != 0
+                            || ilp.topMargin != 0 || ilp.bottomMargin != 0) {
+                        ilp.width = iconSizePx;
+                        ilp.height = iconSizePx;
+                        ilp.setMargins(0, 0, 0, 0);
+                        h.icon.setLayoutParams(ilp);
+                    }
+                }
+                if (h.iconDrawable instanceof SvgIcon) {
+                    ((SvgIcon) h.iconDrawable).setIntrinsicSizePx(iconSizePx);
+                }
+            }
+
+            if (h.label != null) {
+                h.label.setVisibility(iconOnly ? View.GONE : View.VISIBLE);
+                if (!iconOnly) {
+                    h.label.setTextSize(TypedValue.COMPLEX_UNIT_SP, tokens.tabFontSp);
+                    ViewGroup.LayoutParams tlpRaw = h.label.getLayoutParams();
+                    if (tlpRaw instanceof LinearLayout.LayoutParams) {
+                        LinearLayout.LayoutParams tlp = (LinearLayout.LayoutParams) tlpRaw;
+                        int wantLeft = SHOW_TAB_ICONS ? labelGapPx : 0;
+                        if (tlp.leftMargin != wantLeft) {
+                            tlp.setMargins(wantLeft, 0, 0, 0);
+                            h.label.setLayoutParams(tlp);
+                        }
                     }
                 }
             }
-            if (h.icon != null) {
-                int iconSizePx = iconOnly
-                        ? Math.min(tokens.tabIconPx, Math.max(dp(12), cellSize - dp(10)))
-                        : tokens.tabIconPx;
-                ViewGroup.LayoutParams ilp = h.icon.getLayoutParams();
-                if (ilp != null && (ilp.width != iconSizePx || ilp.height != iconSizePx)) {
-                    ilp.width = iconSizePx;
-                    ilp.height = iconSizePx;
-                    h.icon.setLayoutParams(ilp);
-                }
-            }
-            h.label.setVisibility(iconOnly ? View.GONE : View.VISIBLE);
-            if (!iconOnly) {
-                h.label.setTextSize(TypedValue.COMPLEX_UNIT_SP, tokens.tabFontSp);
-            }
+
+            styleTab(h, isTabSelected(h), false);
         }
+
+        refreshTabVerticalSpacing(tokens);
     }
 
     private void ensureSelectedTabVisible(final boolean smooth) {
@@ -2585,6 +2686,8 @@ Preferences.init(context);
         }
         final TabHolder sel = found;
         if (sel == null || sel.root == null) return;
+        final ModxTheme.MenuScaleTokens tokens = ensureScaleTokens();
+        final int margin = tokens.railPadVPx;
         sidebarScroll.post(new Runnable() {
             @Override
             public void run() {
@@ -2594,7 +2697,6 @@ Preferences.init(context);
                 int top = sel.root.getTop();
                 int bottom = sel.root.getBottom();
                 int curY = sidebarScroll.getScrollY();
-                int margin = dp(6);
                 int targetY = curY;
                 if (top - margin < curY) {
                     targetY = Math.max(0, top - margin);
@@ -3426,7 +3528,9 @@ Preferences.init(context);
                                        int oldLeft, int oldTop, int oldRight, int oldBottom) {
                 if (isLoggedIn && focusMode) {
                     updateFocusTopFadeMetrics();
+                    updateFocusLogoLayout(ensureScaleTokens());
                     updateFocusPillTouchDelegates();
+                    updateHeaderWaveState();
                     if (computeFocusTopInsetPx() != mLastAppliedFocusTopInset && contentStage != null) {
                         contentStage.post(new Runnable() {
                             @Override
@@ -3443,6 +3547,153 @@ Preferences.init(context);
         pill.setVisibility(View.GONE);
         mFocusMiniPill = pill;
         contentStage.addView(pill);
+
+        // Animated "ModX" logo box (shown strictly in full-screen Focus Mode to the left of the toolbar pill)
+        FrameLayout logoBox = new FrameLayout(ctx);
+        logoBox.setClickable(false);
+        logoBox.setFocusable(false);
+        logoBox.setLongClickable(false);
+        logoBox.setClipChildren(false);
+        logoBox.setClipToPadding(false);
+        logoBox.setBackground(ModxTheme.pillBadgeBg(ctx, ModxTheme.SURFACE, ModxTheme.CONTROL_STROKE));
+        logoBox.setPadding(dp(10), 0, dp(10), 0);
+        FrameLayout.LayoutParams lLp = new FrameLayout.LayoutParams(WRAP_CONTENT, pillSlotH, Gravity.TOP | Gravity.END);
+        lLp.setMargins(dp(6), dp(6), dp(6), 0);
+        logoBox.setLayoutParams(lLp);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            logoBox.setElevation(dp(8));
+        }
+
+        TitanicTextView logoTv = new TitanicTextView(ctx);
+        logoTv.setTag("no_scale");
+        logoTv.setText("ModX");
+        logoTv.setTypeface(getFocusLogoTypeface(ctx));
+        logoTv.setTextColor(COLOR_ACCENT);
+        logoTv.setGravity(Gravity.CENTER);
+        logoTv.setSingleLine(true);
+        logoTv.setMaxLines(1);
+        logoTv.setIncludeFontPadding(false);
+        logoTv.setPadding(dp(2), 0, dp(2), 0);
+        logoTv.setClickable(false);
+        logoTv.setFocusable(false);
+        logoTv.setLongClickable(false);
+        logoTv.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        logoTv.setLayoutParams(new FrameLayout.LayoutParams(WRAP_CONTENT, MATCH_PARENT, Gravity.CENTER));
+        logoBox.addView(logoTv);
+
+        logoBox.setVisibility(View.GONE);
+        mFocusLogoBox = logoBox;
+        mFocusLogoView = logoTv;
+        mFocusLogoTitanic = new Titanic();
+        contentStage.addView(logoBox);
+    }
+
+    private Typeface getFocusLogoTypeface(Context ctx) {
+        if (!mFocusLogoTypefaceLoaded) {
+            mFocusLogoTypefaceLoaded = true;
+            try {
+                if (ctx != null && ctx.getAssets() != null) {
+                    mFocusLogoTypeface = Typeface.createFromAsset(ctx.getAssets(), "fonts/satisfy.ttf");
+                }
+            } catch (Throwable ignored) {
+                mFocusLogoTypeface = null;
+            }
+        }
+        return (mFocusLogoTypeface != null) ? mFocusLogoTypeface : fontBold;
+    }
+
+    private void updateFocusLogoLayout(ModxTheme.MenuScaleTokens tokens) {
+        if (mFocusLogoBox == null || mFocusLogoView == null) return;
+        if (!isLoggedIn || !focusMode) {
+            if (mFocusLogoBox.getVisibility() != View.GONE) {
+                mFocusLogoBox.setVisibility(View.GONE);
+            }
+            if (mFocusLogoTitanic != null) {
+                mFocusLogoTitanic.setPaused(true);
+            }
+            return;
+        }
+
+        boolean mini = (tokens != null && tokens.sizeClass == ModxTheme.SizeClass.MINI);
+        int outerMargin = dp(6);
+        int gap = dp(6);
+        int pillBtnH = dp(32);
+        int pillBtnW = mini ? dp(26) : dp(28);
+        int pillGripW = mini ? dp(22) : dp(24);
+        int pillPadH = dp(mini ? 2 : 3);
+        int fallbackPillW = pillGripW + pillBtnW * 3 + pillPadH * 2;
+        int pillW = fallbackPillW;
+        if (mFocusMiniPill != null) {
+            if (mFocusMiniPill.getWidth() > 0) {
+                pillW = mFocusMiniPill.getWidth();
+            } else if (mFocusMiniPill.getMeasuredWidth() > 0) {
+                pillW = mFocusMiniPill.getMeasuredWidth();
+            }
+        }
+
+        int stageW = (contentStage != null && contentStage.getWidth() > 0) ? contentStage.getWidth() : 0;
+        if (stageW <= 0) {
+            int menuW = (menuFrame != null && menuFrame.getWidth() > 0) ? menuFrame.getWidth() : dp(MENU_WIDTH);
+            stageW = Math.max(0, menuW - effectiveSidebarWidthPx(tokens) - dp(BORDER_DP * 2) - dp(1));
+        }
+
+        int availLogoBoxW = stageW - outerMargin - pillW - gap - outerMargin;
+        int minLogoBoxW = dp(52);
+        if (mini || availLogoBoxW < minLogoBoxW) {
+            if (mFocusLogoBox.getVisibility() != View.GONE) {
+                mFocusLogoBox.setVisibility(View.GONE);
+            }
+            if (mFocusLogoTitanic != null) {
+                mFocusLogoTitanic.setPaused(true);
+            }
+            return;
+        }
+
+        int padH = dp(10);
+        int innerMaxW = Math.max(1, availLogoBoxW - padH * 2 - dp(4));
+        int maxTextH = Math.max(dp(12), pillBtnH - dp(8));
+        float targetPx = dp(20);
+        float minPx = dp(11);
+        android.text.TextPaint paint = mFocusLogoView.getPaint();
+        paint.setTypeface(getFocusLogoTypeface(getContext));
+        float chosenPx = targetPx;
+        while (chosenPx > minPx) {
+            paint.setTextSize(chosenPx);
+            android.graphics.Paint.FontMetrics fm = paint.getFontMetrics();
+            float textH = fm.descent - fm.ascent;
+            float textW = paint.measureText("ModX");
+            if (textH <= maxTextH && textW <= innerMaxW) {
+                break;
+            }
+            chosenPx -= 1f;
+        }
+        chosenPx = Math.max(minPx, chosenPx);
+        mFocusLogoView.setTextSize(TypedValue.COMPLEX_UNIT_PX, chosenPx);
+
+        int desiredEndMargin = outerMargin + pillW + gap;
+        ViewGroup.LayoutParams lpRaw = mFocusLogoBox.getLayoutParams();
+        if (lpRaw instanceof FrameLayout.LayoutParams) {
+            FrameLayout.LayoutParams flp = (FrameLayout.LayoutParams) lpRaw;
+            paint.setTextSize(chosenPx);
+            int naturalBoxW = (int) Math.ceil(paint.measureText("ModX")) + padH * 2 + dp(6);
+            int targetW = (naturalBoxW > availLogoBoxW) ? availLogoBoxW : WRAP_CONTENT;
+            if (flp.width != targetW
+                    || flp.height != pillBtnH
+                    || flp.gravity != (Gravity.TOP | Gravity.END)
+                    || flp.topMargin != outerMargin
+                    || flp.rightMargin != desiredEndMargin
+                    || flp.leftMargin != outerMargin) {
+                flp.width = targetW;
+                flp.height = pillBtnH;
+                flp.gravity = Gravity.TOP | Gravity.END;
+                flp.setMargins(outerMargin, outerMargin, desiredEndMargin, 0);
+                mFocusLogoBox.setLayoutParams(flp);
+            }
+        }
+        mFocusLogoBox.setPadding(padH, 0, padH, 0);
+        if (mFocusLogoBox.getVisibility() != View.VISIBLE) {
+            mFocusLogoBox.setVisibility(View.VISIBLE);
+        }
     }
 
     private void applyFocusControlsMetrics(ModxTheme.MenuScaleTokens tokens) {
@@ -3497,13 +3748,16 @@ Preferences.init(context);
         setFocusPillSlotSize(mFocusPillMinBtn, mFocusPillMinIcon, pillBtnW, pillBtnH, pillIconPx);
         setFocusPillSlotSize(mFocusPillHideBtn, mFocusPillHideIcon, pillBtnW, pillBtnH, pillIconPx);
         setFocusHideIconColor(ModxTheme.MUTED);
+        updateFocusLogoLayout(tokens);
         updateFocusTopFadeMetrics();
         if (contentStage != null) {
             contentStage.post(new Runnable() {
                 @Override
                 public void run() {
                     if (stopChecking || instance == null) return;
+                    updateFocusLogoLayout(ensureScaleTokens());
                     updateFocusPillTouchDelegates();
+                    updateHeaderWaveState();
                 }
             });
         }
@@ -3684,6 +3938,8 @@ Preferences.init(context);
             if (sidebarScroll != null) sidebarScroll.setVisibility(View.GONE);
             if (mFocusToggleBtn != null) mFocusToggleBtn.setVisibility(View.GONE);
             if (mFocusMiniPill != null) mFocusMiniPill.setVisibility(View.GONE);
+            if (mFocusLogoBox != null) mFocusLogoBox.setVisibility(View.GONE);
+            if (mFocusLogoTitanic != null) mFocusLogoTitanic.setPaused(true);
             if (mFocusTopFade != null) mFocusTopFade.setVisibility(View.GONE);
             updateFocusPillTouchDelegates();
             if (mHeaderView != null) {
@@ -3740,6 +3996,10 @@ Preferences.init(context);
         if (mFocusMiniPill != null && enabled && animate) {
             mFocusMiniPill.setAlpha(0f);
             mFocusMiniPill.animate().alpha(1f).setDuration(180).start();
+        }
+        if (mFocusLogoBox != null && enabled && animate && mFocusLogoBox.getVisibility() == View.VISIBLE) {
+            mFocusLogoBox.setAlpha(0f);
+            mFocusLogoBox.animate().alpha(1f).setDuration(180).start();
         }
 
         boolean canAnimate = animate && menuFrame != null && menuFrame.getVisibility() == View.VISIBLE;
@@ -4834,8 +5094,10 @@ Preferences.init(context);
 
                         @Override
                         public void onDragLifted(View itemView) {
+                            float liftRadius = compactMode ? ModxTheme.RAIL_CORNER_DP : ModxTheme.RADIUS_DP;
                             itemView.setBackground(ModxTheme.roundRect(
-                                    getContext, ModxTheme.CARD_HOVER, COLOR_ACCENT, 1.5f, ModxTheme.RADIUS_DP));
+                                    getContext, ModxTheme.CARD_HOVER, COLOR_ACCENT,
+                                    ModxTheme.RAIL_DRAG_LIFT_STROKE_DP, liftRadius));
                         }
 
                         @Override
@@ -4849,6 +5111,7 @@ Preferences.init(context);
                         @Override
                         public void onDragCommitted(LinearLayout listLayout, int dragGroup, int origIndex, int dropIndex) {
                             syncTabHoldersFromLayout();
+                            refreshTabVerticalSpacing(ensureScaleTokens());
                             categoryNames.clear();
                             for (int i = 0; i < tabHolders.size(); i++) {
                                 categoryNames.add(tabHolders.get(i).name);
@@ -4860,6 +5123,7 @@ Preferences.init(context);
                         @Override
                         public void onDragCancelled(LinearLayout listLayout) {
                             syncTabHoldersFromLayout();
+                            refreshTabVerticalSpacing(ensureScaleTokens());
                         }
                     });
         }
@@ -5567,42 +5831,63 @@ Preferences.init(context);
         sidebarLayout.removeAllViews();
 
         ModxTheme.MenuScaleTokens tokens = ensureScaleTokens();
+        boolean iconOnlyGlobal = SHOW_TAB_ICONS && (tokens.sidebarIconOnly || (isLoggedIn && focusMode));
+        int labelGapPx = ModxTheme.dp(getContext, ModxTheme.TAB_LABEL_GAP_DP);
         TabHolder restoredHolder = null;
         for (final String catName : categoryNames) {
             final TabHolder h = new TabHolder();
             h.name = catName;
 
-            LinearLayout tab = new LinearLayout(getContext);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT);
-            lp.setMargins(0, dp(2), 0, dp(2));
+            FrameLayout tab = new FrameLayout(getContext);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    iconOnlyGlobal ? tokens.railTargetPx : MATCH_PARENT,
+                    iconOnlyGlobal ? tokens.railTargetPx : WRAP_CONTENT);
+            lp.gravity = iconOnlyGlobal ? Gravity.CENTER_HORIZONTAL : Gravity.NO_GRAVITY;
             tab.setLayoutParams(lp);
-            tab.setOrientation(LinearLayout.HORIZONTAL);
-            tab.setGravity(Gravity.CENTER_VERTICAL);
-            tab.setMinimumHeight(tokens.tabMinHeightPx);
-            tab.setPadding(tokens.tabPadHPx, tokens.tabPadVPx, tokens.tabPadHPx, tokens.tabPadVPx);
+            tab.setClipChildren(false);
+            tab.setClipToPadding(false);
+            tab.setContentDescription(catName);
+            tab.setClickable(true);
+            tab.setFocusable(true);
             tab.setTag(h);
             h.root = tab;
 
+            LinearLayout contentRow = new LinearLayout(getContext);
+            contentRow.setOrientation(LinearLayout.HORIZONTAL);
+            contentRow.setGravity(iconOnlyGlobal ? Gravity.CENTER : Gravity.CENTER_VERTICAL);
+            contentRow.setLayoutParams(new FrameLayout.LayoutParams(
+                    MATCH_PARENT,
+                    iconOnlyGlobal ? MATCH_PARENT : WRAP_CONTENT,
+                    Gravity.CENTER));
+            h.contentRow = contentRow;
+            tab.addView(contentRow);
+
             View indicator = new View(getContext);
-            LinearLayout.LayoutParams indLp = new LinearLayout.LayoutParams(
-                    tokens.tabIndicatorWpx, tokens.tabIndicatorHpx);
-            indLp.setMargins(0, 0, dp(6), 0);
+            int indW = iconOnlyGlobal ? tokens.railIndicatorWpx : tokens.tabIndicatorWpx;
+            int indH = iconOnlyGlobal ? tokens.railIndicatorHpx : tokens.tabIndicatorHpx;
+            FrameLayout.LayoutParams indLp = new FrameLayout.LayoutParams(
+                    indW, indH, Gravity.LEFT | Gravity.CENTER_VERTICAL);
+            indLp.setMargins(0, 0, 0, 0);
             indicator.setLayoutParams(indLp);
-            indicator.setBackground(ModxTheme.roundRect(getContext, COLOR_ACCENT, 0, 0f, 2f));
-            indicator.setPivotY(tokens.tabIndicatorHpx * 0.5f);
+            indicator.setBackground(ModxTheme.railIndicatorBg(getContext, COLOR_ACCENT));
+            indicator.setPivotY(indH * 0.5f);
             indicator.setAlpha(0f);
-            indicator.setScaleY(0.35f);
+            indicator.setScaleY(ModxTheme.TAB_INDICATOR_MIN_SCALE_Y);
             h.indicator = indicator;
             tab.addView(indicator);
 
             if (SHOW_TAB_ICONS) {
-                h.iconDrawable = ModxIcons.tabIconFor(getContext, catName, COLOR_TEXT_MUTED, 18);
+                int iconPx = iconOnlyGlobal ? tokens.railIconPx : tokens.tabIconPx;
+                h.iconDrawable = ModxIcons.tabIconForPx(catName, COLOR_TEXT_MUTED, iconPx);
                 ImageView iv = new ImageView(getContext);
-                iv.setLayoutParams(new LinearLayout.LayoutParams(tokens.tabIconPx, tokens.tabIconPx));
+                LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(iconPx, iconPx);
+                ivLp.setMargins(0, 0, 0, 0);
+                iv.setLayoutParams(ivLp);
                 iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                iv.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
                 iv.setImageDrawable(h.iconDrawable);
                 h.icon = iv;
-                tab.addView(iv);
+                contentRow.addView(iv);
             }
 
             TextView tabText = new TextView(getContext);
@@ -5616,10 +5901,11 @@ Preferences.init(context);
             tabText.setIncludeFontPadding(false);
             tabText.setGravity(Gravity.CENTER_VERTICAL);
             LinearLayout.LayoutParams lpText = new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f);
-            lpText.setMargins(SHOW_TAB_ICONS ? dp(7) : 0, 0, 0, 0);
+            lpText.setMargins(SHOW_TAB_ICONS ? labelGapPx : 0, 0, 0, 0);
             tabText.setLayoutParams(lpText);
+            tabText.setVisibility(iconOnlyGlobal ? View.GONE : View.VISIBLE);
             h.label = tabText;
-            tab.addView(tabText);
+            contentRow.addView(tabText);
 
             tab.setOnClickListener(new View.OnClickListener() {
                     @Override
@@ -5633,11 +5919,12 @@ Preferences.init(context);
 
             tabHolders.add(h);
             sidebarLayout.addView(tab);
-            styleTab(h, false, false);
             if (restoreTabName != null && restoreTabName.equals(catName)) {
                 restoredHolder = h;
             }
         }
+
+        applyTabMetrics(tokens);
 
         if (restoredHolder != null) {
             selectTab(restoredHolder, false);
@@ -5673,37 +5960,36 @@ Preferences.init(context);
     }
 
     private void styleTab(TabHolder h, boolean selected, boolean animate) {
-        if (selected) {
-            Drawable bg = ModxTheme.pillBadgeBg(
-                    getContext, ModxTheme.accentSoft(COLOR_ACCENT), ModxTheme.accentLine(COLOR_ACCENT));
-            h.root.setBackground(ModxTheme.withInteractiveRipple(
-                    getContext, bg, ModxTheme.withAlpha(COLOR_ACCENT, 0x24), ModxTheme.RADIUS_DP));
-        } else {
-            h.root.setBackground(ModxTheme.withInteractiveRipple(
-                    getContext, ModxTheme.transparentBg(),
-                    ModxTheme.withAlpha(ModxTheme.FG, 0x16), ModxTheme.RADIUS_DP));
-        }
+        if (h == null || h.root == null) return;
+        ModxTheme.MenuScaleTokens tokens = ensureScaleTokens();
+        boolean isRail = SHOW_TAB_ICONS && h.icon != null
+                && (tokens.sidebarIconOnly || (isLoggedIn && focusMode));
+        h.root.setBackground(ModxTheme.railTabBg(getContext, COLOR_ACCENT, selected, isRail));
         if (h.indicator != null) {
-            h.indicator.setBackground(ModxTheme.roundRect(getContext, COLOR_ACCENT, 0, 0f, 2f));
+            h.indicator.setBackground(ModxTheme.railIndicatorBg(getContext, COLOR_ACCENT));
             h.indicator.animate().cancel();
+            float targetAlpha = selected ? 1f : 0f;
+            float targetScaleY = selected ? 1f : ModxTheme.TAB_INDICATOR_MIN_SCALE_Y;
             if (animate) {
                 h.indicator.animate()
-                        .alpha(selected ? 1f : 0f)
-                        .scaleY(selected ? 1f : 0.35f)
-                        .setDuration(180)
+                        .alpha(targetAlpha)
+                        .scaleY(targetScaleY)
+                        .setDuration(ModxTheme.RAIL_ANIM_MS)
                         .setInterpolator(new DecelerateInterpolator())
                         .start();
             } else {
-                h.indicator.setAlpha(selected ? 1f : 0f);
-                h.indicator.setScaleY(selected ? 1f : 0.35f);
+                h.indicator.setAlpha(targetAlpha);
+                h.indicator.setScaleY(targetScaleY);
             }
         }
-        h.label.setTextColor(selected ? ModxTheme.FG : COLOR_TEXT_MUTED);
-        h.label.setTypeface(selected ? fontBold : fontMedium);
+        if (h.label != null) {
+            h.label.setTextColor(selected ? ModxTheme.FG : COLOR_TEXT_MUTED);
+            h.label.setTypeface(selected ? fontBold : fontMedium);
+        }
         if (h.iconDrawable instanceof SvgIcon) {
             int targetColor = selected ? COLOR_ACCENT : COLOR_TEXT_MUTED;
             if (animate) {
-                ((SvgIcon) h.iconDrawable).animateColor(targetColor, 180);
+                ((SvgIcon) h.iconDrawable).animateColor(targetColor, ModxTheme.RAIL_ANIM_MS);
             } else {
                 ((SvgIcon) h.iconDrawable).setColor(targetColor);
             }
@@ -6235,6 +6521,8 @@ private void showLoginScreen(final String forcedLogoutReason) {
     if (sidebarScroll != null) sidebarScroll.setVisibility(View.GONE);
     if (mFocusToggleBtn != null) mFocusToggleBtn.setVisibility(View.GONE);
     if (mFocusMiniPill != null) mFocusMiniPill.setVisibility(View.GONE);
+    if (mFocusLogoBox != null) mFocusLogoBox.setVisibility(View.GONE);
+    if (mFocusLogoTitanic != null) mFocusLogoTitanic.setPaused(true);
     if (mFocusTopFade != null) mFocusTopFade.setVisibility(View.GONE);
     updateFocusPillTouchDelegates();
     if (mBottomBar != null) {
@@ -6881,6 +7169,9 @@ for (final long delay : new long[]{ 50, 200, 500, 1000, 2000, 4000 }) {
         if (mTitleTitanic != null) {
             mTitleTitanic.setPaused(true);
         }
+        if (mFocusLogoTitanic != null) {
+            mFocusLogoTitanic.setPaused(true);
+        }
         stopPeriodicSessionCheck();
         if (activeLoginHelper != null) {
             activeLoginHelper.onHostVisibilityChanged(false);
@@ -7071,8 +7362,23 @@ private void setWindowFocusable(boolean focusable) {
         stopChecking = true;
         isLoggedIn = false;
         if (mTitleTitanic != null) {
-            mTitleTitanic.cancel();
+            mTitleTitanic.release();
+            mTitleTitanic = null;
         }
+        if (mFocusLogoTitanic != null) {
+            mFocusLogoTitanic.release();
+            mFocusLogoTitanic = null;
+        }
+        if (mFocusLogoView != null) {
+            mFocusLogoView.release();
+            mFocusLogoView = null;
+        }
+        if (mFocusLogoBox != null) {
+            mFocusLogoBox.animate().cancel();
+            mFocusLogoBox.setVisibility(View.GONE);
+            mFocusLogoBox = null;
+        }
+        mFocusLogoTypeface = null;
         stopPeriodicSessionCheck();
         if (showMenuRunnable != null) {
             mainHandler.removeCallbacks(showMenuRunnable);
@@ -8282,7 +8588,7 @@ private void setWindowFocusable(boolean focusable) {
             return Math.max(0, h.row.getWidth() - h.row.getPaddingLeft() - h.row.getPaddingRight() - extraTitlePad);
         }
         int menuW = (menuFrame != null && menuFrame.getWidth() > 0) ? menuFrame.getWidth() : dp(MENU_WIDTH);
-        int sideW = (tokens != null) ? tokens.sidebarWidthPx : dp(96);
+        int sideW = effectiveSidebarWidthPx(tokens);
         int padH = (tokens != null) ? tokens.modeCardPadHPx : dp(12);
         return Math.max(dp(90), menuW - sideW - dp(24) - padH * 2 - extraTitlePad);
     }
@@ -10416,8 +10722,15 @@ private void setWindowFocusable(boolean focusable) {
         ModxTheme.MenuScaleTokens tokens = ensureScaleTokens();
         if (mTitleView != null) {
             mTitleView.setTextColor(ModxTheme.FG);
-            updateHeaderWaveState();
         }
+        if (mFocusLogoBox != null) {
+            mFocusLogoBox.setBackground(
+                    ModxTheme.pillBadgeBg(getContext, ModxTheme.SURFACE, ModxTheme.CONTROL_STROKE));
+        }
+        if (mFocusLogoView != null) {
+            mFocusLogoView.setTextColor(COLOR_ACCENT);
+        }
+        updateHeaderWaveState();
         if (mTitleDot != null) {
             GradientDrawable dotBg = new GradientDrawable();
             dotBg.setShape(GradientDrawable.OVAL);

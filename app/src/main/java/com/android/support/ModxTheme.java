@@ -73,7 +73,31 @@ public final class ModxTheme {
     public static final int TOOLBAR_RIPPLE_MASK     = 0xFFFFFFFF;
 
     // Geometry
-    public static final float RADIUS_DP     = 6f;
+    public static final float RADIUS_DP                  = 6f;
+
+    // Side Rail Design Tokens (centralized — zero magic numbers in Menu.java)
+    public static final float RAIL_TARGET_DP             = 48f;
+    public static final float RAIL_ICON_DP               = 24f;
+    public static final float RAIL_PAD_H_DP              = 8f;
+    public static final float RAIL_PAD_H_MINI_DP         = 4f;
+    public static final float RAIL_PAD_V_DP              = 8f;
+    public static final float RAIL_PAD_V_MINI_DP         = 6f;
+    public static final float RAIL_TAB_GAP_DP            = 6f;
+    public static final float RAIL_TAB_GAP_MINI_DP       = 4f;
+    public static final float RAIL_CORNER_DP             = 10f;
+    public static final float RAIL_INDICATOR_W_DP        = 3f;
+    public static final float RAIL_INDICATOR_H_DP        = 20f;
+    public static final float RAIL_INDICATOR_RADIUS_DP   = 2f;
+    public static final float RAIL_FADE_DP               = 8f;
+    public static final float RAIL_WIDTH_DP              = RAIL_TARGET_DP + RAIL_PAD_H_DP * 2f;
+    public static final float RAIL_WIDTH_MINI_DP         = RAIL_TARGET_DP + RAIL_PAD_H_MINI_DP * 2f;
+    public static final float TAB_LABEL_GAP_DP           = 7f;
+    public static final float TAB_BG_STROKE_DP           = 1f;
+    public static final float TAB_INDICATOR_MIN_SCALE_Y  = 0.35f;
+    public static final float RAIL_DRAG_LIFT_STROKE_DP   = 1.5f;
+    public static final int   RAIL_RIPPLE_SELECTED_ALPHA   = 0x24;
+    public static final int   RAIL_RIPPLE_UNSELECTED_ALPHA = 0x16;
+    public static final int   RAIL_ANIM_MS               = 180;
 
     // Color picker preset palettes (centralized here; zero hardcoded colors in UI classes)
     public static final int[] MENU_ACCENT_PRESETS = {
@@ -543,6 +567,25 @@ public final class ModxTheme {
         return roundRect(ctx, bgColor, borderColor, 1f, RADIUS_DP);
     }
 
+    public static Drawable railTabSelectedBg(Context ctx, int accent) {
+        return roundRect(ctx, accentSoft(accent), accentLine(accent), TAB_BG_STROKE_DP, RAIL_CORNER_DP);
+    }
+
+    public static Drawable railTabBg(Context ctx, int accent, boolean selected, boolean isRail) {
+        float radiusDp = isRail ? RAIL_CORNER_DP : RADIUS_DP;
+        if (selected) {
+            Drawable bg = isRail
+                    ? railTabSelectedBg(ctx, accent)
+                    : pillBadgeBg(ctx, accentSoft(accent), accentLine(accent));
+            return withInteractiveRipple(ctx, bg, withAlpha(accent, RAIL_RIPPLE_SELECTED_ALPHA), radiusDp);
+        }
+        return withInteractiveRipple(ctx, transparentBg(), withAlpha(FG, RAIL_RIPPLE_UNSELECTED_ALPHA), radiusDp);
+    }
+
+    public static Drawable railIndicatorBg(Context ctx, int accent) {
+        return roundRect(ctx, accent, 0, 0f, RAIL_INDICATOR_RADIUS_DP);
+    }
+
     public static Drawable transparentBg() {
         return new ColorDrawable(Color.TRANSPARENT);
     }
@@ -571,9 +614,18 @@ public final class ModxTheme {
         public final int gearBoxPx;
         public final int gearIconPx;
 
-        // Sidebar tabs
+        // Sidebar tabs & icon-only side rail
         public final boolean sidebarIconOnly;
         public final int sidebarWidthPx;
+        public final int railTargetPx;
+        public final int railIconPx;
+        public final int railPadHPx;
+        public final int railPadVPx;
+        public final int railTabGapPx;
+        public final int railWidthPx;
+        public final int railIndicatorWpx;
+        public final int railIndicatorHpx;
+        public final int railFadePx;
         public final int tabMinHeightPx;
         public final int tabPadHPx;
         public final int tabPadVPx;
@@ -628,15 +680,25 @@ public final class ModxTheme {
                 this.gearBoxPx = dp(ctx, 36f);
                 this.gearIconPx = dp(ctx, 16f);
 
+                this.railTargetPx = dp(ctx, RAIL_TARGET_DP);
+                this.railIconPx = dp(ctx, RAIL_ICON_DP);
+                this.railPadHPx = dp(ctx, RAIL_PAD_H_MINI_DP);
+                this.railPadVPx = dp(ctx, RAIL_PAD_V_MINI_DP);
+                this.railTabGapPx = dp(ctx, RAIL_TAB_GAP_MINI_DP);
+                this.railWidthPx = this.railTargetPx + this.railPadHPx * 2;
+                this.railIndicatorWpx = dp(ctx, RAIL_INDICATOR_W_DP);
+                this.railIndicatorHpx = dp(ctx, RAIL_INDICATOR_H_DP);
+                this.railFadePx = dp(ctx, RAIL_FADE_DP);
+
                 this.sidebarIconOnly = true;
-                this.sidebarWidthPx = dp(ctx, 44f);
-                this.tabMinHeightPx = dp(ctx, 36f);
-                this.tabPadHPx = dp(ctx, 4f);
-                this.tabPadVPx = dp(ctx, 6f);
-                this.tabIconPx = dp(ctx, 16f);
+                this.sidebarWidthPx = this.railWidthPx;
+                this.tabMinHeightPx = this.railTargetPx;
+                this.tabPadHPx = this.railPadHPx;
+                this.tabPadVPx = this.railPadVPx;
+                this.tabIconPx = this.railIconPx;
                 this.tabFontSp = 10f;
-                this.tabIndicatorWpx = dp(ctx, 2.5f);
-                this.tabIndicatorHpx = dp(ctx, 16f);
+                this.tabIndicatorWpx = this.railIndicatorWpx;
+                this.tabIndicatorHpx = this.railIndicatorHpx;
 
                 this.modeCardMinHeightPx = dp(ctx, 44f);
                 this.modeCardPadHPx = dp(ctx, 8f);
@@ -673,18 +735,28 @@ public final class ModxTheme {
                 this.gearBoxPx = dp(ctx, 36f);
                 this.gearIconPx = dp(ctx, 17f);
 
+                this.railTargetPx = dp(ctx, RAIL_TARGET_DP);
+                this.railIconPx = dp(ctx, RAIL_ICON_DP);
+                this.railPadHPx = dp(ctx, RAIL_PAD_H_DP);
+                this.railPadVPx = dp(ctx, RAIL_PAD_V_DP);
+                this.railTabGapPx = dp(ctx, RAIL_TAB_GAP_DP);
+                this.railWidthPx = this.railTargetPx + this.railPadHPx * 2;
+                this.railIndicatorWpx = dp(ctx, RAIL_INDICATOR_W_DP);
+                this.railIndicatorHpx = dp(ctx, RAIL_INDICATOR_H_DP);
+                this.railFadePx = dp(ctx, RAIL_FADE_DP);
+
                 boolean iconOnly = widthDp < 210f;
                 this.sidebarIconOnly = iconOnly;
                 this.sidebarWidthPx = iconOnly
-                        ? dp(ctx, 46f)
+                        ? this.railWidthPx
                         : Math.max(dp(ctx, 74f), Math.min(dp(ctx, 90f), Math.round(innerWpx * 0.35f)));
-                this.tabMinHeightPx = dp(ctx, 38f);
-                this.tabPadHPx = dp(ctx, iconOnly ? 4f : 7f);
-                this.tabPadVPx = dp(ctx, 7f);
-                this.tabIconPx = dp(ctx, 16f);
+                this.tabMinHeightPx = iconOnly ? this.railTargetPx : dp(ctx, 40f);
+                this.tabPadHPx = iconOnly ? this.railPadHPx : dp(ctx, 8f);
+                this.tabPadVPx = iconOnly ? this.railPadVPx : dp(ctx, 7f);
+                this.tabIconPx = iconOnly ? this.railIconPx : dp(ctx, 18f);
                 this.tabFontSp = clamp(11.5f * s, 10f, 11.5f);
-                this.tabIndicatorWpx = dp(ctx, 2.5f);
-                this.tabIndicatorHpx = dp(ctx, 16f);
+                this.tabIndicatorWpx = this.railIndicatorWpx;
+                this.tabIndicatorHpx = dp(ctx, 18f);
 
                 this.modeCardMinHeightPx = dp(ctx, 48f);
                 this.modeCardPadHPx = dp(ctx, 10f);
@@ -721,14 +793,24 @@ public final class ModxTheme {
                 this.gearBoxPx = Math.max(dp(ctx, 38f), Math.round(dp(ctx, 40f) * s));
                 this.gearIconPx = Math.max(dp(ctx, 16f), Math.round(dp(ctx, 19f) * s));
 
+                this.railTargetPx = dp(ctx, RAIL_TARGET_DP);
+                this.railIconPx = dp(ctx, RAIL_ICON_DP);
+                this.railPadHPx = dp(ctx, RAIL_PAD_H_DP);
+                this.railPadVPx = dp(ctx, RAIL_PAD_V_DP);
+                this.railTabGapPx = dp(ctx, RAIL_TAB_GAP_DP);
+                this.railWidthPx = this.railTargetPx + this.railPadHPx * 2;
+                this.railIndicatorWpx = dp(ctx, RAIL_INDICATOR_W_DP);
+                this.railIndicatorHpx = dp(ctx, RAIL_INDICATOR_H_DP);
+                this.railFadePx = dp(ctx, RAIL_FADE_DP);
+
                 this.sidebarIconOnly = false;
                 this.sidebarWidthPx = Math.max(dp(ctx, 86f), Math.min(dp(ctx, 136f), Math.round(innerWpx * 0.36f)));
                 this.tabMinHeightPx = Math.max(dp(ctx, 40f), Math.round(dp(ctx, 42f) * s));
                 this.tabPadHPx = dp(ctx, clamp(9f * s, 7f, 12f));
                 this.tabPadVPx = dp(ctx, clamp(8f * s, 6f, 11f));
-                this.tabIconPx = Math.max(dp(ctx, 15f), Math.round(dp(ctx, 18f) * s));
+                this.tabIconPx = Math.max(dp(ctx, 16f), Math.round(dp(ctx, 18f) * s));
                 this.tabFontSp = clamp(12f * s, 10.5f, 13.5f);
-                this.tabIndicatorWpx = dp(ctx, 3f);
+                this.tabIndicatorWpx = this.railIndicatorWpx;
                 this.tabIndicatorHpx = Math.max(dp(ctx, 16f), Math.round(dp(ctx, 18f) * s));
 
                 this.modeCardMinHeightPx = Math.max(dp(ctx, 52f), Math.round(dp(ctx, 56f) * s));
