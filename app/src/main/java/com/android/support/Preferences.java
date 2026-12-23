@@ -173,6 +173,7 @@ public class Preferences {
     private static final String KEY_UI_EXPANDED = "menu_expanded";
     private static final String KEY_UI_ICON_HIDDEN = "icon_hidden";
     private static final String KEY_UI_SELECTED_TAB = "selected_tab";
+    private static final String KEY_UI_ONBOARDING_TOOLBAR_DONE = "onboarding_toolbar_done";
 
     private static SharedPreferences getUiStatePrefs(Context ctx) {
         Context target = (ctx != null) ? ctx.getApplicationContext() : (context != null ? context.getApplicationContext() : null);
@@ -275,6 +276,17 @@ public class Preferences {
         SharedPreferences sp = getUiStatePrefs(ctx);
         if (sp == null || tabName == null) return;
         sp.edit().putString(KEY_UI_SELECTED_TAB, tabName).apply();
+    }
+
+    public static boolean isOnboardingToolbarDone(Context ctx) {
+        SharedPreferences sp = getUiStatePrefs(ctx);
+        return sp != null && sp.getBoolean(KEY_UI_ONBOARDING_TOOLBAR_DONE, false);
+    }
+
+    public static void setOnboardingToolbarDone(Context ctx, boolean done) {
+        SharedPreferences sp = getUiStatePrefs(ctx);
+        if (sp == null) return;
+        sp.edit().putBoolean(KEY_UI_ONBOARDING_TOOLBAR_DONE, done).apply();
     }
 
     public static void saveMenuUiState(Context ctx,

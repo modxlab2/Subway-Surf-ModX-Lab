@@ -264,6 +264,9 @@ public class Menu {
     private Titanic mFocusLogoTitanic = null;
     private Typeface mFocusLogoTypeface = null;
     private boolean mFocusLogoTypefaceLoaded = false;
+    private CoachMarkOverlay mCoachOverlay = null;
+    private Runnable mCoachAutoStartRunnable = null;
+    private ImageView mShowTutorialIcon = null;
     private MultiTouchDelegate mFocusPillTouchDelegate = null;
     private int mLastAppliedFocusTopInset = -1;
     private final Rect mFocusPillTmpRect = new Rect();
@@ -1453,6 +1456,7 @@ Preferences.init(context);
 
     private void collapseMenu(final float iconAlpha) {
         cancelAllDrags();
+        dismissCoachMarks(false);
         iconHiddenByUser = (iconAlpha <= 0.01f);
         Preferences.setSavedMenuExpanded(getContext, false, iconHiddenByUser);
         updateBottomDividerVisibility();
@@ -3388,11 +3392,23 @@ Preferences.init(context);
         FrameLayout gripWrap = new FrameLayout(ctx);
         gripWrap.setLayoutParams(new LinearLayout.LayoutParams(dp(24), pillSlotH));
         gripWrap.setClickable(true);
-        gripWrap.setContentDescription("Drag menu");
+        gripWrap.setContentDescription("Move menu — drag to reposition");
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            gripWrap.setTooltipText("Move menu");
+        }
         gripWrap.setOnTouchListener(mFocusPillDragListener);
+        gripWrap.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (menuFrame != null) {
+                    CoachMarkOverlay.showQuickTooltip(menuFrame, v, "Drag to move", COLOR_ACCENT);
+                }
+            }
+        });
         ImageView gripIcon = new ImageView(ctx);
         gripIcon.setImageDrawable(ModxIcons.gripVertical(ModxTheme.MUTED, iconPx));
         gripIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        gripIcon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         gripIcon.setLayoutParams(new FrameLayout.LayoutParams(iconPx, iconPx, Gravity.CENTER));
         gripWrap.addView(gripIcon);
         mFocusPillGripWrap = gripWrap;
@@ -3403,12 +3419,16 @@ Preferences.init(context);
         exitBtn.setLayoutParams(new LinearLayout.LayoutParams(dp(28), pillSlotH));
         exitBtn.setClickable(true);
         exitBtn.setFocusable(true);
-        exitBtn.setContentDescription("Exit focus mode");
+        exitBtn.setContentDescription("Shrink menu — switch to compact view");
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            exitBtn.setTooltipText("Shrink menu");
+        }
         exitBtn.setBackground(ModxTheme.withInteractiveRipple(
                 ctx, ModxTheme.transparentBg(), ModxTheme.withAlpha(COLOR_ACCENT, 0x26), ModxTheme.RADIUS_DP));
         ImageView exitIcon = new ImageView(ctx);
         exitIcon.setImageDrawable(ModxIcons.minimize2(COLOR_ACCENT, iconPx));
         exitIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        exitIcon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         exitIcon.setLayoutParams(new FrameLayout.LayoutParams(iconPx, iconPx, Gravity.CENTER));
         exitBtn.addView(exitIcon);
         addPressAnim(exitBtn);
@@ -3419,6 +3439,16 @@ Preferences.init(context);
                 setFocusModeEnabled(false, true);
             }
         });
+        exitBtn.setOnLongClickListener(new View.OnLongClickListener() {
+            @Override
+            public boolean onLongClick(View v) {
+                ModxTheme.hapticTick(v);
+                if (menuFrame != null) {
+                    CoachMarkOverlay.showQuickTooltip(menuFrame, v, "Shrink menu", COLOR_ACCENT);
+                }
+                return true;
+            }
+        });
         mFocusPillExitBtn = exitBtn;
         mFocusPillExitIcon = exitIcon;
 
@@ -3427,12 +3457,16 @@ Preferences.init(context);
         minBtn.setLayoutParams(new LinearLayout.LayoutParams(dp(28), pillSlotH));
         minBtn.setClickable(true);
         minBtn.setFocusable(true);
-        minBtn.setContentDescription("Minimize menu");
+        minBtn.setContentDescription("Minimize menu — collapse to floating button");
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            minBtn.setTooltipText("Minimize menu");
+        }
         minBtn.setBackground(ModxTheme.withInteractiveRipple(
                 ctx, ModxTheme.transparentBg(), ModxTheme.withAlpha(ModxTheme.FG, 0x1A), ModxTheme.RADIUS_DP));
         ImageView minIcon = new ImageView(ctx);
         minIcon.setImageDrawable(ModxIcons.minimize(ModxTheme.MUTED, iconPx));
         minIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        minIcon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         minIcon.setLayoutParams(new FrameLayout.LayoutParams(iconPx, iconPx, Gravity.CENTER));
         minBtn.addView(minIcon);
         addPressAnim(minBtn);
@@ -3443,6 +3477,16 @@ Preferences.init(context);
                 collapseMenu(ICON_ALPHA);
             }
         });
+        minBtn.setOnLongClickListener(new View.OnLongClickListener() {
+            @Override
+            public boolean onLongClick(View v) {
+                ModxTheme.hapticTick(v);
+                if (menuFrame != null) {
+                    CoachMarkOverlay.showQuickTooltip(menuFrame, v, "Minimize menu", COLOR_ACCENT);
+                }
+                return true;
+            }
+        });
         mFocusPillMinBtn = minBtn;
         mFocusPillMinIcon = minIcon;
 
@@ -3451,12 +3495,16 @@ Preferences.init(context);
         hideBtn.setLayoutParams(new LinearLayout.LayoutParams(dp(28), pillSlotH));
         hideBtn.setClickable(true);
         hideBtn.setFocusable(true);
-        hideBtn.setContentDescription("Hide or hold to kill menu");
+        hideBtn.setContentDescription("Power — tap to hide, press and hold to close");
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            hideBtn.setTooltipText("Hide / Hold to close");
+        }
         hideBtn.setBackground(ModxTheme.withInteractiveRipple(
                 ctx, ModxTheme.transparentBg(), ModxTheme.withAlpha(ModxTheme.DANGER, 0x26), ModxTheme.RADIUS_DP));
         ImageView hideIcon = new ImageView(ctx);
         hideIcon.setImageDrawable(ModxIcons.power(ModxTheme.MUTED, iconPx));
         hideIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        hideIcon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         hideIcon.setLayoutParams(new FrameLayout.LayoutParams(iconPx, iconPx, Gravity.CENTER));
 
         final View holdProg = new View(ctx);
@@ -3476,6 +3524,9 @@ Preferences.init(context);
                 switch (e.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN:
                         setFocusHideIconColor(ModxTheme.DANGER);
+                        if (menuFrame != null) {
+                            CoachMarkOverlay.showQuickTooltip(menuFrame, view, "Hide / Hold to close", ModxTheme.DANGER);
+                        }
                         view.animate().scaleX(0.92f).scaleY(0.92f).setDuration(100)
                                 .setInterpolator(new DecelerateInterpolator()).start();
                         holdProg.animate().cancel();
@@ -3920,7 +3971,11 @@ Preferences.init(context);
 
     private void setFocusModeEnabled(final boolean enabled, boolean animate) {
         cancelAllDrags();
+        if (!enabled) {
+            dismissCoachMarks(false);
+        }
         if (!isLoggedIn) {
+            dismissCoachMarks(false);
             focusMode = false;
             if (focusAnimator != null) {
                 focusAnimator.cancel();
@@ -4123,6 +4178,9 @@ Preferences.init(context);
         applyFirstCardSafeZone(tokens);
         updateHeaderWaveState();
         ensureSelectedTabVisible(false);
+        if (enabled) {
+            scheduleToolbarCoachMarks(false);
+        }
 
         if (contentScrollView != null) {
             contentScrollView.post(new Runnable() {
@@ -5474,6 +5532,146 @@ Preferences.init(context);
         return row;
     }
 
+    private LinearLayout makeShowTutorialButton() {
+        LinearLayout row = new LinearLayout(getContext);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(48));
+        row.setLayoutParams(rowLp(6, 4, 6, 4));
+        row.setPadding(dp(12), dp(12), dp(12), dp(12));
+        row.setClickable(true);
+        row.setFocusable(true);
+        row.setContentDescription("Show tutorial again");
+        row.setBackground(ModxTheme.withInteractiveRipple(
+                getContext, ModxTheme.cardInteractiveSurface(getContext, ModxTheme.LINE),
+                ModxTheme.withAlpha(COLOR_ACCENT, 0x1F), ModxTheme.RADIUS_DP));
+
+        LinearLayout textCol = new LinearLayout(getContext);
+        textCol.setOrientation(LinearLayout.VERTICAL);
+        textCol.setLayoutParams(new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f));
+        textCol.setPadding(0, 0, dp(8), 0);
+
+        TextView labelTv = new TextView(getContext);
+        labelTv.setText("Show tutorial again");
+        labelTv.setTextColor(ModxTheme.FG);
+        labelTv.setTypeface(fontBold);
+        labelTv.setTextSize(14f);
+        labelTv.setIncludeFontPadding(false);
+        labelTv.setSingleLine(true);
+        labelTv.setMaxLines(1);
+        labelTv.setEllipsize(TextUtils.TruncateAt.END);
+
+        TextView subTv = new TextView(getContext);
+        subTv.setText("Guide for the toolbar icons");
+        subTv.setTextColor(ModxTheme.MUTED);
+        subTv.setTypeface(fontRegular);
+        subTv.setTextSize(12f);
+        subTv.setIncludeFontPadding(false);
+        subTv.setSingleLine(true);
+        subTv.setMaxLines(1);
+        subTv.setEllipsize(TextUtils.TruncateAt.END);
+        subTv.setPadding(0, dp(2), 0, 0);
+
+        textCol.addView(labelTv);
+        textCol.addView(subTv);
+
+        ImageView icon = new ImageView(getContext);
+        icon.setImageDrawable(ModxIcons.info(COLOR_ACCENT, dp(18)));
+        icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        icon.setLayoutParams(new LinearLayout.LayoutParams(dp(18), dp(18)));
+        mShowTutorialIcon = icon;
+
+        row.addView(textCol);
+        row.addView(icon);
+
+        addPressAnim(row);
+        row.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ModxTheme.hapticTap(v);
+                Preferences.setOnboardingToolbarDone(getContext, false);
+                if (!focusMode) {
+                    setFocusModeEnabled(true, true);
+                }
+                scheduleToolbarCoachMarks(true);
+            }
+        });
+        return row;
+    }
+
+    private void scheduleToolbarCoachMarks(final boolean force) {
+        if (mCoachAutoStartRunnable != null) {
+            mainHandler.removeCallbacks(mCoachAutoStartRunnable);
+            mCoachAutoStartRunnable = null;
+        }
+        if (!force && Preferences.isOnboardingToolbarDone(getContext)) {
+            return;
+        }
+        mCoachAutoStartRunnable = new Runnable() {
+            @Override
+            public void run() {
+                mCoachAutoStartRunnable = null;
+                showToolbarCoachMarksNow(force);
+            }
+        };
+        mainHandler.postDelayed(mCoachAutoStartRunnable, 380L);
+    }
+
+    private void showToolbarCoachMarksNow(boolean force) {
+        if (stopChecking || instance == null || hostInBackground || !isLoggedIn || !focusMode) return;
+        if (!force && Preferences.isOnboardingToolbarDone(getContext)) return;
+        if (menuFrame == null || menuFrame.getVisibility() != View.VISIBLE) return;
+        if (mFocusMiniPill == null || mFocusMiniPill.getVisibility() != View.VISIBLE) return;
+        if (mFocusPillGripWrap == null || mFocusPillExitBtn == null
+                || mFocusPillMinBtn == null || mFocusPillHideBtn == null) return;
+
+        dismissCoachMarks(false);
+        ArrayList<CoachMarkOverlay.Step> tourSteps = new ArrayList<CoachMarkOverlay.Step>();
+        tourSteps.add(new CoachMarkOverlay.Step(
+                mFocusPillGripWrap,
+                "Move",
+                "Drag this handle to move the menu anywhere on the screen."));
+        tourSteps.add(new CoachMarkOverlay.Step(
+                mFocusPillExitBtn,
+                "Shrink",
+                "Tap to switch to a small, compact menu."));
+        tourSteps.add(new CoachMarkOverlay.Step(
+                mFocusPillMinBtn,
+                "Minimize",
+                "Tap to hide the menu into a small floating button. Tap the button to open it again."));
+        tourSteps.add(new CoachMarkOverlay.Step(
+                mFocusPillHideBtn,
+                "Power",
+                "Press and hold to hide or close ModX Lab completely."));
+
+        float innerRadius = Math.max(0f, dpf(MENU_CORNER) - dp(BORDER_DP));
+        final CoachMarkOverlay overlay = new CoachMarkOverlay(
+                getContext, tourSteps, COLOR_ACCENT, innerRadius,
+                new CoachMarkOverlay.Callback() {
+                    @Override
+                    public void onCompleted(boolean skipped) {
+                        Preferences.setOnboardingToolbarDone(getContext, true);
+                        mCoachOverlay = null;
+                    }
+                });
+        mCoachOverlay = overlay;
+        overlay.showIn(menuFrame);
+    }
+
+    private void dismissCoachMarks(boolean animate) {
+        if (mCoachAutoStartRunnable != null) {
+            mainHandler.removeCallbacks(mCoachAutoStartRunnable);
+            mCoachAutoStartRunnable = null;
+        }
+        CoachMarkOverlay.dismissQuickTooltip();
+        if (mCoachOverlay != null) {
+            CoachMarkOverlay ov = mCoachOverlay;
+            mCoachOverlay = null;
+            ov.dismiss(animate);
+        }
+    }
+
     // ================================================================
     // Build features / categories
     // ================================================================
@@ -5527,6 +5725,7 @@ Preferences.init(context);
         mMenuColorHex = null;
         mResetSizeIcon = null;
         mResetTabOrderIcon = null;
+        mShowTutorialIcon = null;
         mMenuTeleportPad = null;
         mFeatureNamesByNum.clear();
         mSpinnerOptionsByNum.clear();
@@ -5708,6 +5907,7 @@ Preferences.init(context);
             Category(settingsLay, "Window");
             settingsLay.addView(makeResetSizeButton());
             settingsLay.addView(makeResetTabOrderButton());
+            settingsLay.addView(makeShowTutorialButton());
 
             if (BuildConfig.SEC_DIAG) {
                 Category(settingsLay, "Diagnostics");
@@ -6055,6 +6255,7 @@ Preferences.init(context);
                     if (sw != lastRootScreenW || sh != lastRootScreenH) {
                         lastRootScreenW = sw;
                         lastRootScreenH = sh;
+                        dismissCoachMarks(false);
                         keepInsideScreen();
                         if (isLoggedIn && menuFrame != null && menuFrame.getVisibility() == View.VISIBLE) {
                             ViewGroup.LayoutParams mlp = menuFrame.getLayoutParams();
@@ -6502,6 +6703,7 @@ private void showLoginScreen(final String forcedLogoutReason) {
     if (isLoggedIn) return;
 
     cancelAllDrags();
+    dismissCoachMarks(false);
     dismissUndoSnackbar(true);
     setFocusModeEnabled(false, false);
     detachLoginScrollListeners();
@@ -7166,6 +7368,7 @@ for (final long delay : new long[]{ 50, 200, 500, 1000, 2000, 4000 }) {
         hostInBackground = true;
         SecurityNative.setHostBackgrounded(true);
         cancelAllDrags();
+        dismissCoachMarks(false);
         if (mTitleTitanic != null) {
             mTitleTitanic.setPaused(true);
         }
@@ -7393,6 +7596,7 @@ private void setWindowFocusable(boolean focusable) {
             mMenuToastHideRunnable = null;
         }
         cancelAllDrags();
+        dismissCoachMarks(false);
         loginDragResetter = null;
         dismissUndoSnackbar(true);
         if (focusAnimator != null) {
@@ -10753,6 +10957,9 @@ private void setWindowFocusable(boolean focusable) {
         }
         if (mResetTabOrderIcon != null) {
             mResetTabOrderIcon.setImageDrawable(ModxIcons.rotateCcw(COLOR_ACCENT, dp(18)));
+        }
+        if (mShowTutorialIcon != null) {
+            mShowTutorialIcon.setImageDrawable(ModxIcons.info(COLOR_ACCENT, dp(18)));
         }
 
         if (mFocusToggleBtn != null) {
