@@ -662,8 +662,8 @@ struct Il2CppClass1 {
     void *gc_desc;
     const char *name;
     const char *namespaze;
-    const Il2CppType1 *byval_arg;
-    const Il2CppType1 *this_arg;
+    Il2CppType1 byval_arg;
+    Il2CppType1 this_arg;
     Il2CppClass1 *element_class;
     Il2CppClass1 *castClass;
     Il2CppClass1 *declaringType;
